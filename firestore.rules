@@ -1,0 +1,301 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidStringArray(arr, maxLen, minLen) {
+      return arr is list &&
+             arr.size() >= minLen &&
+             arr.size() <= maxLen &&
+             (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 64));
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.callsign is string && data.callsign.size() >= 3 && data.callsign.size() <= 24 &&
+             data.level is int && data.level >= 1 && data.level <= 9999 &&
+             data.xp is int && data.xp >= 0 &&
+             data.coins is int && data.coins >= 0 &&
+             data.highScore is int && data.highScore >= 0 &&
+             data.totalKills is int && data.totalKills >= 0 &&
+             data.totalMatches is int && data.totalMatches >= 0 &&
+             data.selectedAircraftId is string && data.selectedAircraftId.size() >= 1 && data.selectedAircraftId.size() <= 40 &&
+             isValidStringArray(data.unlockedAircraftIds, 10, 1) &&
+             isValidStringArray(data.unlockedSkinIds, 40, 0) &&
+             data.selectedSkinId is string && data.selectedSkinId.size() >= 1 && data.selectedSkinId.size() <= 40 &&
+             data.weaponTier is int && data.weaponTier >= 1 && data.weaponTier <= 10 &&
+             data.dailyStreak is int && data.dailyStreak >= 0 && data.dailyStreak <= 3650 &&
+             data.lastDailyClaimDay is int && data.lastDailyClaimDay >= 0 && data.lastDailyClaimDay <= 999999 &&
+             isValidStringArray(data.achievementIds, 50, 0) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserMission(data) {
+      return data.missionKey is string && data.missionKey.size() >= 1 && data.missionKey.size() <= 64 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.progress is int && data.progress >= 0 && data.progress <= 1000000 &&
+             data.target is int && data.target >= 1 && data.target <= 1000000 &&
+             data.rewardCoins is int && data.rewardCoins >= 0 && data.rewardCoins <= 1000000 &&
+             data.rewardXp is int && data.rewardXp >= 0 && data.rewardXp <= 1000000 &&
+             data.claimed is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMatchRecord(data) {
+      return data.modeId is string && data.modeId.size() >= 1 && data.modeId.size() <= 40 &&
+             data.arenaId is string && data.arenaId.size() >= 1 && data.arenaId.size() <= 40 &&
+             data.aircraftId is string && data.aircraftId.size() >= 1 && data.aircraftId.size() <= 40 &&
+             data.score is int && data.score >= 0 &&
+             data.kills is int && data.kills >= 0 && data.kills <= 100000 &&
+             data.deaths is int && data.deaths >= 0 && data.deaths <= 100000 &&
+             data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 864000 &&
+             data.victory is bool &&
+             data.continuousMode is bool &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.callsign is string && data.callsign.size() >= 3 && data.callsign.size() <= 24 &&
+             data.aircraftId is string && data.aircraftId.size() >= 1 && data.aircraftId.size() <= 40 &&
+             data.level is int && data.level >= 1 && data.level <= 9999 &&
+             data.highScore is int && data.highScore >= 0 &&
+             data.totalKills is int && data.totalKills >= 0 &&
+             data.publicVisible is bool && data.publicVisible == true &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoom(data) {
+      return data.roomCode is string && data.roomCode.size() == 6 && data.roomCode.matches('^[A-Z0-9]{6}$') &&
+             data.hostUserId is string && data.hostUserId.size() >= 1 && data.hostUserId.size() <= 128 &&
+             data.hostCallsign is string && data.hostCallsign.size() >= 1 && data.hostCallsign.size() <= 24 &&
+             data.arenaId is string && data.arenaId.size() >= 1 && data.arenaId.size() <= 40 &&
+             data.modeId is string && data.modeId.size() >= 1 && data.modeId.size() <= 40 &&
+             data.visibility in ['PUBLIC', 'PRIVATE'] &&
+             data.status in ['WAITING', 'ACTIVE', 'ENDED'] &&
+             data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 16 &&
+             data.playerCount is int && data.playerCount >= 1 && data.playerCount <= data.maxPlayers &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 60 &&
+             data.respawnEnabled is bool &&
+             data.botCount is int && data.botCount >= 0 && data.botCount <= 12 &&
+             data.botDifficulty in ['BEGINNER', 'NORMAL', 'ADVANCED', 'ELITE', 'NIGHTMARE'] &&
+             data.itemsEnabled is bool &&
+             data.continuousPlay is bool &&
+             data.wsEndpoint is string && data.wsEndpoint.size() <= 200 &&
+             isValidStringArray(data.memberUids, 16, 1) &&
+             (!('joinCodeProof' in data) || (data.joinCodeProof is string && data.joinCodeProof.size() <= 12)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'callsign', 'level', 'xp', 'coins', 'highScore',
+                         'totalKills', 'totalMatches', 'selectedAircraftId', 'unlockedAircraftIds',
+                         'unlockedSkinIds', 'selectedSkinId', 'weaponTier', 'dailyStreak',
+                         'lastDailyClaimDay', 'achievementIds', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'callsign', 'level', 'xp', 'coins', 'highScore',
+                         'totalKills', 'totalMatches', 'selectedAircraftId', 'unlockedAircraftIds',
+                         'unlockedSkinIds', 'selectedSkinId', 'weaponTier', 'dailyStreak',
+                         'lastDailyClaimDay', 'achievementIds', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'callsign', 'level', 'xp', 'coins', 'highScore',
+                         'totalKills', 'totalMatches', 'selectedAircraftId', 'unlockedAircraftIds',
+                         'unlockedSkinIds', 'selectedSkinId', 'weaponTier', 'dailyStreak',
+                         'lastDailyClaimDay', 'achievementIds', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /missions/{missionId} {
+        allow get: if isValidId(userId) && isValidId(missionId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(missionId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'missionKey', 'title', 'progress', 'target', 'rewardCoins',
+                           'rewardXp', 'claimed', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'missionKey', 'title', 'progress', 'target', 'rewardCoins',
+                           'rewardXp', 'claimed', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidUserMission(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(missionId) &&
+                         request.auth.uid == userId &&
+                         isValidUserMission(incoming()) &&
+                         incoming().missionKey == existing().missionKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'progress', 'target', 'rewardCoins', 'rewardXp', 'claimed', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(userId) && isValidId(missionId) && isOwner(userId);
+      }
+
+      match /matches/{matchId} {
+        allow get: if isValidId(userId) && isValidId(matchId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(matchId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'modeId', 'arenaId', 'aircraftId', 'score', 'kills', 'deaths',
+                           'durationSeconds', 'victory', 'continuousMode', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'modeId', 'arenaId', 'aircraftId', 'score', 'kills', 'deaths',
+                           'durationSeconds', 'victory', 'continuousMode', 'createdAt'
+                         ]) &&
+                         isValidMatchRecord(incoming());
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(matchId) && isOwner(userId);
+      }
+    }
+
+    match /leaderboard/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && (existing().publicVisible == true || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().publicVisible == true;
+
+      allow create: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       request.auth.uid == entryId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'callsign', 'aircraftId', 'level', 'highScore',
+                         'totalKills', 'publicVisible', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'callsign', 'aircraftId', 'level', 'highScore',
+                         'totalKills', 'publicVisible', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidLeaderboardEntry(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       request.auth.uid == entryId &&
+                       isValidLeaderboardEntry(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'callsign', 'aircraftId', 'level', 'highScore', 'totalKills', 'publicVisible', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(entryId) && request.auth.uid == entryId;
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() &&
+                    isValidId(roomId) &&
+                    (existing().visibility == 'PUBLIC' ||
+                     request.auth.uid in existing().memberUids ||
+                     roomId == existing().roomCode);
+
+      allow list: if isSignedIn() &&
+                     (existing().visibility == 'PUBLIC' ||
+                      request.auth.uid in existing().memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       incoming().hostUserId == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll([
+                         'roomCode', 'hostUserId', 'hostCallsign', 'arenaId', 'modeId',
+                         'visibility', 'status', 'maxPlayers', 'playerCount', 'durationMinutes',
+                         'respawnEnabled', 'botCount', 'botDifficulty', 'itemsEnabled',
+                         'continuousPlay', 'wsEndpoint', 'memberUids', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'roomCode', 'hostUserId', 'hostCallsign', 'arenaId', 'modeId',
+                         'visibility', 'status', 'maxPlayers', 'playerCount', 'durationMinutes',
+                         'respawnEnabled', 'botCount', 'botDifficulty', 'itemsEnabled',
+                         'continuousPlay', 'wsEndpoint', 'memberUids', 'joinCodeProof', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidRoom(incoming()) &&
+                       existing().status != 'ENDED' &&
+                       incoming().hostUserId == existing().hostUserId &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Host updates match settings or room lifecycle
+                         (existing().hostUserId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'arenaId', 'modeId', 'visibility', 'status', 'maxPlayers', 'playerCount',
+                            'durationMinutes', 'respawnEnabled', 'botCount', 'botDifficulty',
+                            'itemsEnabled', 'continuousPlay', 'wsEndpoint', 'memberUids', 'updatedAt'
+                          ])) ||
+                         // Action 2: Authenticated player joins or leaves room
+                         ((existing().visibility == 'PUBLIC' ||
+                           request.auth.uid in existing().memberUids ||
+                           ('joinCodeProof' in incoming() && incoming().joinCodeProof is string && incoming().joinCodeProof == existing().roomCode)) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'memberUids', 'playerCount', 'joinCodeProof', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(roomId) && existing().hostUserId == request.auth.uid;
+    }
+  }
+}

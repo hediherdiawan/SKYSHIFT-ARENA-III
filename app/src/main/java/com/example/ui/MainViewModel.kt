@@ -1,0 +1,391 @@
+package com.example.ui
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.firebase.LeaderboardEntry
+import com.example.data.firebase.MatchRecord
+import com.example.data.firebase.MultiplayerRoom
+import com.example.data.firebase.SkyShiftRepository
+import com.example.data.firebase.UserMission
+import com.example.data.firebase.UserProfile
+import com.example.game.audio.AudioEngine
+import com.example.game.audio.MusicTrack
+import com.example.game.audio.VoiceDirector
+import com.example.game.model.AircraftCatalog
+import com.example.game.model.AircraftId
+import com.example.game.model.ArenaId
+import com.example.game.model.AutoControlSettings
+import com.example.game.model.BotDifficulty
+import com.example.game.model.ContinuousPlayConfig
+import com.example.game.model.GameMode
+import com.example.game.model.GraphicsQuality
+import com.example.game.model.MatchSetupConfig
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+enum class AppScreen {
+    MAIN_MENU,
+    SINGLE_PLAYER_SETUP,
+    MULTIPLAYER_LOBBY,
+    HANGAR,
+    INVENTORY,
+    MISSIONS,
+    LEADERBOARD,
+    SETTINGS,
+    IN_GAME,
+}
+
+data class GameSettingsState(
+    val voiceVolume: Float = 0.85f,
+    val sfxVolume: Float = 0.80f,
+    val musicVolume: Float = 0.45f,
+    val graphicsQuality: GraphicsQuality = GraphicsQuality.HIGH,
+    val wsEndpoint: String = "ws://10.0.2.2:8080/ws",
+    val defaultAutoControls: AutoControlSettings = AutoControlSettings(),
+)
+
+class MainViewModel(
+    private val repository: SkyShiftRepository,
+    private val currentUserId: String,
+    private val defaultCallsign: String,
+    val audioEngine: AudioEngine,
+    val voiceDirector: VoiceDirector,
+) : ViewModel() {
+
+    private val _currentScreen = MutableStateFlow(AppScreen.MAIN_MENU)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _settings = MutableStateFlow(GameSettingsState())
+    val settings: StateFlow<GameSettingsState> = _settings.asStateFlow()
+
+    private val _matchConfig = MutableStateFlow(MatchSetupConfig())
+    val matchConfig: StateFlow<MatchSetupConfig> = _matchConfig.asStateFlow()
+
+    private val _activeRoom = MutableStateFlow<MultiplayerRoom?>(null)
+    val activeRoom: StateFlow<MultiplayerRoom?> = _activeRoom.asStateFlow()
+
+    val profileState: StateFlow<UiState<UserProfile?>> = repository.observeProfile(currentUserId)
+        .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val root = firestoreError ?: error
+            Log.w(TAG, "Profile stream error", root)
+            emit(UiState.Error(root.message ?: "Failed to load profile"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val missionsState: StateFlow<UiState<List<UserMission>>> = repository.observeMissions(currentUserId)
+        .map<List<UserMission>, UiState<List<UserMission>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load missions"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val matchHistoryState: StateFlow<UiState<List<MatchRecord>>> = repository.observeMatchHistory(currentUserId)
+        .map<List<MatchRecord>, UiState<List<MatchRecord>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load match history"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val leaderboardState: StateFlow<UiState<List<LeaderboardEntry>>> = repository.observeLeaderboard()
+        .map<List<LeaderboardEntry>, UiState<List<LeaderboardEntry>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load leaderboard"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val publicRoomsState: StateFlow<UiState<List<MultiplayerRoom>>> = repository.observePublicRooms()
+        .map<List<MultiplayerRoom>, UiState<List<MultiplayerRoom>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load public rooms"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    init {
+        viewModelScope.launch {
+            repository.ensureUserInitialized(defaultCallsign)
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+        audioEngine.startMusic(MusicTrack.MENU)
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        _currentScreen.value = screen
+        if (screen == AppScreen.IN_GAME) {
+            audioEngine.startMusic(MusicTrack.BATTLE)
+        } else {
+            audioEngine.startMusic(MusicTrack.MENU)
+        }
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun updateSettings(updated: GameSettingsState) {
+        _settings.value = updated
+        audioEngine.sfxVolume = updated.sfxVolume
+        audioEngine.musicVolume = updated.musicVolume
+        voiceDirector.volume = updated.voiceVolume
+    }
+
+    fun quickPlay(profile: UserProfile?) {
+        val aircraft = AircraftCatalog.byName(profile?.selectedAircraftId ?: "GUNDAM_STRIKER").id
+        _matchConfig.value = MatchSetupConfig(
+            mode = GameMode.SURVIVAL,
+            arena = ArenaId.MOUNTAIN_WARFARE,
+            playerAircraft = aircraft,
+            selectedSkinId = profile?.selectedSkinId ?: "DEFAULT",
+            weaponTier = (profile?.weaponTier ?: 1L).toInt(),
+            botCount = 5,
+            botDifficulty = BotDifficulty.NORMAL,
+            durationMinutes = 5,
+            respawnEnabled = true,
+            itemsEnabled = true,
+            continuousPlay = false,
+            isMultiplayer = false,
+        )
+        navigateTo(AppScreen.IN_GAME)
+    }
+
+    fun launchSinglePlayer(
+        profile: UserProfile?,
+        mode: GameMode,
+        arena: ArenaId,
+        botCount: Int,
+        difficulty: BotDifficulty,
+        durationMin: Int,
+        respawn: Boolean,
+        itemsEnabled: Boolean,
+        continuousPlay: Boolean,
+        continuousConfig: ContinuousPlayConfig,
+    ) {
+        val aircraft = AircraftCatalog.byName(profile?.selectedAircraftId ?: "GUNDAM_STRIKER").id
+        _matchConfig.value = MatchSetupConfig(
+            mode = mode,
+            arena = arena,
+            playerAircraft = aircraft,
+            selectedSkinId = profile?.selectedSkinId ?: "DEFAULT",
+            weaponTier = (profile?.weaponTier ?: 1L).toInt(),
+            botCount = botCount,
+            botDifficulty = difficulty,
+            durationMinutes = durationMin,
+            respawnEnabled = respawn,
+            itemsEnabled = itemsEnabled,
+            continuousPlay = continuousPlay,
+            continuousConfig = continuousConfig,
+            isMultiplayer = false,
+        )
+        navigateTo(AppScreen.IN_GAME)
+    }
+
+    fun selectOrUnlockAircraft(profile: UserProfile, aircraftId: AircraftId) {
+        viewModelScope.launch {
+            if (aircraftId.name in profile.unlockedAircraftIds) {
+                repository.selectAircraft(aircraftId.name)
+                    .onSuccess { _statusMessage.value = "${aircraftId.displayName} equipped." }
+                    .onFailure { _statusMessage.value = it.localizedMessage }
+            } else {
+                val spec = AircraftCatalog.get(aircraftId)
+                repository.unlockAircraft(profile, aircraftId.name, spec.id.unlockCost)
+                    .onSuccess { _statusMessage.value = "Unlocked & equipped ${aircraftId.displayName}!" }
+                    .onFailure { _statusMessage.value = it.localizedMessage }
+            }
+        }
+    }
+
+    fun unlockOrSelectSkin(profile: UserProfile, skinId: String, costCoins: Long) {
+        viewModelScope.launch {
+            repository.unlockOrSelectSkin(profile, skinId, costCoins)
+                .onSuccess { _statusMessage.value = "Skin $skinId equipped." }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun upgradeWeaponTier(profile: UserProfile) {
+        viewModelScope.launch {
+            repository.upgradeWeaponTier(profile)
+                .onSuccess { _statusMessage.value = "Weapon tier upgraded to Tier ${profile.weaponTier + 1}!" }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun claimDailyReward(profile: UserProfile) {
+        viewModelScope.launch {
+            repository.claimDailyReward(profile)
+                .onSuccess { coins -> _statusMessage.value = "Daily Reward claimed: +$coins Coins!" }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun claimMission(profile: UserProfile, mission: UserMission) {
+        viewModelScope.launch {
+            repository.claimMissionReward(profile, mission)
+                .onSuccess { _statusMessage.value = "Mission claimed: +${mission.rewardCoins} Coins, +${mission.rewardXp} XP!" }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun createMultiplayerRoom(
+        profile: UserProfile,
+        arena: ArenaId,
+        mode: GameMode,
+        isPublic: Boolean,
+        maxPlayers: Int,
+        durationMinutes: Int,
+        respawnEnabled: Boolean,
+        botCount: Int,
+        botDifficulty: BotDifficulty,
+        itemsEnabled: Boolean,
+        continuousPlay: Boolean,
+        wsEndpoint: String,
+    ) {
+        viewModelScope.launch {
+            repository.createRoom(
+                hostCallsign = profile.callsign,
+                arenaId = arena.name,
+                modeId = mode.name,
+                isPublic = isPublic,
+                maxPlayers = maxPlayers,
+                durationMinutes = durationMinutes,
+                respawnEnabled = respawnEnabled,
+                botCount = botCount,
+                botDifficulty = botDifficulty.name,
+                itemsEnabled = itemsEnabled,
+                continuousPlay = continuousPlay || mode == GameMode.CONTINUOUS_PLAY,
+                wsEndpoint = wsEndpoint,
+            ).onSuccess { room ->
+                _activeRoom.value = room
+                _statusMessage.value = "Room ${room.roomCode} created!"
+            }.onFailure {
+                _statusMessage.value = it.localizedMessage
+            }
+        }
+    }
+
+    fun joinRoomByCode(code: String) {
+        viewModelScope.launch {
+            repository.joinRoomByCode(code)
+                .onSuccess { room ->
+                    _activeRoom.value = room
+                    _statusMessage.value = "Joined room ${room.roomCode}!"
+                }
+                .onFailure {
+                    _statusMessage.value = it.localizedMessage
+                }
+        }
+    }
+
+    fun leaveActiveRoom() {
+        _activeRoom.value = null
+    }
+
+    fun launchMultiplayerRoom(profile: UserProfile?, room: MultiplayerRoom, continuousConfig: ContinuousPlayConfig) {
+        val mode = GameMode.entries.firstOrNull { it.name == room.modeId } ?: GameMode.DEATHMATCH
+        val arena = ArenaId.entries.firstOrNull { it.name == room.arenaId } ?: ArenaId.MOUNTAIN_WARFARE
+        val diff = BotDifficulty.entries.firstOrNull { it.name == room.botDifficulty } ?: BotDifficulty.NORMAL
+        val aircraft = AircraftCatalog.byName(profile?.selectedAircraftId ?: "GUNDAM_STRIKER").id
+
+        viewModelScope.launch {
+            if (room.hostUserId == currentUserId) {
+                repository.updateRoomStatus(room.roomCode, "ACTIVE")
+            }
+        }
+
+        _matchConfig.value = MatchSetupConfig(
+            mode = mode,
+            arena = arena,
+            playerAircraft = aircraft,
+            selectedSkinId = profile?.selectedSkinId ?: "DEFAULT",
+            weaponTier = (profile?.weaponTier ?: 1L).toInt(),
+            botCount = room.botCount.toInt(),
+            botDifficulty = diff,
+            durationMinutes = room.durationMinutes.toInt(),
+            respawnEnabled = room.respawnEnabled,
+            itemsEnabled = room.itemsEnabled,
+            continuousPlay = room.continuousPlay,
+            continuousConfig = continuousConfig,
+            isMultiplayer = true,
+            roomCode = room.roomCode,
+            wsEndpoint = room.wsEndpoint.ifBlank { _settings.value.wsEndpoint },
+        )
+        navigateTo(AppScreen.IN_GAME)
+    }
+
+    fun recordFinishedMatch(
+        profile: UserProfile?,
+        missions: List<UserMission>,
+        score: Long,
+        kills: Int,
+        deaths: Int,
+        durationSeconds: Long,
+        victory: Boolean,
+        survivedBossEvent: Boolean,
+    ) {
+        val cfg = _matchConfig.value
+        val activeProfile = profile ?: return
+        viewModelScope.launch {
+            repository.recordMatchResult(
+                profile = activeProfile,
+                modeId = cfg.mode.name,
+                arenaId = cfg.arena.name,
+                aircraftId = cfg.playerAircraft.name,
+                score = score,
+                kills = kills.toLong(),
+                deaths = deaths.toLong(),
+                durationSeconds = durationSeconds,
+                victory = victory,
+                continuousMode = cfg.continuousPlay,
+                survivedBossEvent = survivedBossEvent,
+                missions = missions,
+            )
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        audioEngine.startMusic(MusicTrack.NONE)
+    }
+
+    private companion object {
+        const val TAG = "MainViewModel"
+    }
+}

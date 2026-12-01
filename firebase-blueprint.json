@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Pilot profile, progression, currency, aircraft hangar unlocks, and upgrades.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "callsign": { "type": "string", "description": "Pilot display callsign (3-24 chars)." },
+        "level": { "type": "integer", "description": "Current pilot level (>= 1)." },
+        "xp": { "type": "integer", "description": "Accumulated experience points (>= 0)." },
+        "coins": { "type": "integer", "description": "In-game currency balance (>= 0)." },
+        "highScore": { "type": "integer", "description": "Highest single-match score (>= 0)." },
+        "totalKills": { "type": "integer", "description": "Lifetime confirmed kills (>= 0)." },
+        "totalMatches": { "type": "integer", "description": "Total completed matches (>= 0)." },
+        "selectedAircraftId": { "type": "string", "description": "Currently equipped aircraft ID." },
+        "unlockedAircraftIds": { "type": "array", "description": "List of unlocked aircraft IDs." },
+        "unlockedSkinIds": { "type": "array", "description": "List of unlocked skin IDs." },
+        "selectedSkinId": { "type": "string", "description": "Currently equipped skin ID." },
+        "weaponTier": { "type": "integer", "description": "Global weapon upgrade tier (1-10)." },
+        "dailyStreak": { "type": "integer", "description": "Consecutive daily reward streak." },
+        "lastDailyClaimDay": { "type": "integer", "description": "Epoch day number of last daily claim." },
+        "achievementIds": { "type": "array", "description": "Unlocked achievement identifiers." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId", "callsign", "level", "xp", "coins", "highScore",
+        "totalKills", "totalMatches", "selectedAircraftId", "unlockedAircraftIds",
+        "unlockedSkinIds", "selectedSkinId", "weaponTier", "dailyStreak",
+        "lastDailyClaimDay", "achievementIds", "createdAt", "updatedAt"
+      ]
+    },
+    "UserMission": {
+      "title": "UserMission",
+      "description": "Per-player combat mission progress and reward claim state.",
+      "type": "object",
+      "properties": {
+        "missionKey": { "type": "string", "description": "Unique mission identifier key." },
+        "title": { "type": "string", "description": "Mission display title." },
+        "progress": { "type": "integer", "description": "Current progress counter." },
+        "target": { "type": "integer", "description": "Target threshold." },
+        "rewardCoins": { "type": "integer", "description": "Coin reward on completion." },
+        "rewardXp": { "type": "integer", "description": "XP reward on completion." },
+        "claimed": { "type": "boolean", "description": "Whether reward has been claimed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "missionKey", "title", "progress", "target", "rewardCoins",
+        "rewardXp", "claimed", "createdAt", "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Immutable historical combat summary for a finished sortie.",
+      "type": "object",
+      "properties": {
+        "modeId": { "type": "string", "description": "Game mode identifier." },
+        "arenaId": { "type": "string", "description": "Arena identifier." },
+        "aircraftId": { "type": "string", "description": "Aircraft used." },
+        "score": { "type": "integer", "description": "Final match score." },
+        "kills": { "type": "integer", "description": "Kills scored." },
+        "deaths": { "type": "integer", "description": "Times destroyed." },
+        "durationSeconds": { "type": "integer", "description": "Match duration in seconds." },
+        "victory": { "type": "boolean", "description": "True if player won." },
+        "continuousMode": { "type": "boolean", "description": "True if Continuous Play was enabled." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "modeId", "arenaId", "aircraftId", "score", "kills", "deaths",
+        "durationSeconds", "victory", "continuousMode", "createdAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public ranked pilot entry on the global SkyShift leaderboard.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase UID." },
+        "callsign": { "type": "string", "description": "Pilot callsign." },
+        "aircraftId": { "type": "string", "description": "Primary aircraft." },
+        "level": { "type": "integer", "description": "Pilot level." },
+        "highScore": { "type": "integer", "description": "Best ranked score." },
+        "totalKills": { "type": "integer", "description": "Total ranked kills." },
+        "publicVisible": { "type": "boolean", "description": "Must be true for leaderboard listing." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId", "callsign", "aircraftId", "level", "highScore",
+        "totalKills", "publicVisible", "createdAt", "updatedAt"
+      ]
+    },
+    "MultiplayerRoom": {
+      "title": "MultiplayerRoom",
+      "description": "Lobby and room metadata for multiplayer matches (real-time frames travel over WebSocket).",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "description": "6-character alphanumeric join code." },
+        "hostUserId": { "type": "string", "description": "Host Firebase UID." },
+        "hostCallsign": { "type": "string", "description": "Host display callsign." },
+        "arenaId": { "type": "string", "description": "Selected arena identifier." },
+        "modeId": { "type": "string", "description": "Selected multiplayer mode." },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Room visibility." },
+        "status": { "type": "string", "enum": ["WAITING", "ACTIVE", "ENDED"], "description": "Room lifecycle state." },
+        "maxPlayers": { "type": "integer", "description": "Maximum players allowed (2-16)." },
+        "playerCount": { "type": "integer", "description": "Current player count." },
+        "durationMinutes": { "type": "integer", "description": "Match duration in minutes (1-60)." },
+        "respawnEnabled": { "type": "boolean", "description": "Whether respawn is enabled." },
+        "botCount": { "type": "integer", "description": "Number of AI bots (0-12)." },
+        "botDifficulty": { "type": "string", "enum": ["BEGINNER", "NORMAL", "ADVANCED", "ELITE", "NIGHTMARE"] },
+        "itemsEnabled": { "type": "boolean", "description": "Whether item drops are active." },
+        "continuousPlay": { "type": "boolean", "description": "Whether Continuous Play mode is enabled." },
+        "wsEndpoint": { "type": "string", "description": "WebSocket server endpoint URL for match sync." },
+        "memberUids": { "type": "array", "description": "Array of participant UIDs." },
+        "joinCodeProof": { "type": "string", "description": "Optional join code proof when joining private room." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "roomCode", "hostUserId", "hostCallsign", "arenaId", "modeId",
+        "visibility", "status", "maxPlayers", "playerCount", "durationMinutes",
+        "respawnEnabled", "botCount", "botDifficulty", "itemsEnabled",
+        "continuousPlay", "wsEndpoint", "memberUids", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only pilot profile, progression, hangar unlocks, and upgrades."
+    },
+    "/users/{userId}/missions/{missionId}": {
+      "schema": { "$ref": "#/entities/UserMission" },
+      "description": "Owner-only mission progress subcollection."
+    },
+    "/users/{userId}/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Owner-only immutable match history subcollection."
+    },
+    "/leaderboard/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Ranked pilot leaderboard entries (publicly queryable by signed-in pilots, owner-writable)."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MultiplayerRoom" },
+      "description": "Multiplayer room metadata and lobby discovery."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SkyShift Arena III",
+  "description": "Realistic 2D top-down multiplayer air combat game with 6 aircraft, 7 dynamic arenas, auto-control modes, Divine & Evil drops, voice announcements, and Firebase multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
