@@ -6,6 +6,7 @@ const net = require("node:net");
 const crypto = require("node:crypto");
 const {
   getOrCreateRoom,
+  resolvePlayerTeam,
   validatePickupRequest,
   validateDamageClaim,
   tickRoomTimers,
@@ -15,6 +16,7 @@ const {
   decodeWsFrames,
   DIVINE_DURATION_MS,
   EVIL_DURATION_MS,
+  MAX_BOTS_PER_ROOM,
 } = require("./server");
 
 function encodeClientMaskedTextFrame(str) {
@@ -373,10 +375,92 @@ test("End-to-end 2-client WebSocket multiplayer sync: auth, movement, weapons, m
     const restored = await alice.waitFor((m) => m.type === "reconnect_restored");
     assert.equal(restored.player.score, 150);
     assert.equal(restored.player.kills, 1);
+    assert.equal(restored.assignedTeam, 0);
   } finally {
     if (unauth) unauth.close();
     if (alice) alice.close();
     if (bob) bob.close();
+    if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      };
+      server.close(finish);
+      setTimeout(finish, 40);
+    });
+  }
+});
+
+test("Server determines team in team modes, allows host/server override, falls back to default, and syncs 20 bots", async () => {
+  assert.equal(MAX_BOTS_PER_ROOM, 20);
+  const ffaRoom = getOrCreateRoom("TEAM_DEFAULT");
+  const defaultTeam = resolvePlayerTeam(ffaRoom, "u1", {});
+  assert.equal(defaultTeam.team, 0);
+  assert.equal(defaultTeam.source, "DEFAULT");
+
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  let c1;
+  let c2;
+  try {
+    c1 = await connectWsClient(port);
+    c1.sendJson({
+      type: "join",
+      roomCode: "TB0001",
+      userId: "p1_uid",
+      idToken: "TEST_TOKEN:p1_uid",
+      callsign: "BlueOne",
+      modeId: "TEAM_BATTLE",
+      teamBased: true,
+      isHost: true,
+    });
+    const ack1 = await c1.waitFor((m) => m.type === "joined_ack");
+    assert.equal(ack1.assignedTeam, 1);
+    assert.equal(ack1.teamSource, "SERVER");
+
+    c2 = await connectWsClient(port);
+    c2.sendJson({
+      type: "join",
+      roomCode: "TB0001",
+      userId: "p2_uid",
+      idToken: "TEST_TOKEN:p2_uid",
+      callsign: "RedTwo",
+      modeId: "TEAM_BATTLE",
+      teamBased: true,
+    });
+    const ack2 = await c2.waitFor((m) => m.type === "joined_ack");
+    assert.equal(ack2.assignedTeam, 2);
+    assert.equal(ack2.teamSource, "SERVER");
+
+    // Host/server reassigns p2 to Team 1
+    c1.sendJson({ type: "assign_team", targetUserId: "p2_uid", team: 1 });
+    const teamEv = await c2.waitFor((m) => m.type === "team_assigned" && m.userId === "p2_uid");
+    assert.equal(teamEv.team, 1);
+
+    // Host publishes 20 bots
+    const bots20 = Array.from({ length: 20 }, (_, i) => ({
+      id: `bot_${i}`,
+      callsign: `Bot-${i}`,
+      aircraftId: "ROMULAN_NIGHTMARE",
+      x: 500 + i * 40,
+      y: 700,
+      hp: 120,
+      maxHp: 120,
+      armor: 50,
+      alive: true,
+      team: 2,
+    }));
+    c1.sendJson({ type: "bot_snapshot", roomCode: "TB0001", bots: bots20 });
+    const snap20 = await c2.waitFor((m) => m.type === "state_snapshot" && m.bots.length === 20);
+    assert.equal(snap20.bots.length, 20);
+  } finally {
+    if (c1) c1.close();
+    if (c2) c2.close();
     if (typeof server.closeAllConnections === "function") server.closeAllConnections();
     await new Promise((resolve) => {
       let done = false;

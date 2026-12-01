@@ -1,10 +1,13 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.dp
 
 private val SkyShiftColorScheme = darkColorScheme(
@@ -43,6 +46,14 @@ fun SkyShiftTheme(
         colorScheme = SkyShiftColorScheme,
         typography = SkyShiftTypography,
         shapes = SkyShiftShapes,
-        content = content,
-    )
+    ) {
+        Surface(
+            color = DeepOrbit,
+            contentColor = TextPrimary,
+        ) {
+            CompositionLocalProvider(LocalContentColor provides TextPrimary) {
+                content()
+            }
+        }
+    }
 }

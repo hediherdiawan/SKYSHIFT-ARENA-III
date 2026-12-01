@@ -378,4 +378,108 @@ class SkyShiftGameTests {
         assertEquals(6, localAfter.kills)
         assertEquals(88f, localAfter.hp, 0.1f)
     }
+
+    @Test
+    fun `missiles enforce strict 5 second cooldown between launches`() {
+        val engine = createTestEngine(botCount = 0)
+        val initialAmmo = engine.planes.first { it.isLocalPlayer }.missiles
+        assertEquals(8, initialAmmo)
+
+        // First missile fires immediately
+        engine.step(50L, FlightCommand(fireMissile = true))
+        val afterFirst = engine.planes.first { it.isLocalPlayer }
+        assertEquals(initialAmmo - 1, afterFirst.missiles)
+        assertTrue(afterFirst.missileCooldownMs in 4900L..5000L)
+
+        // Advance 4,500ms and attempt to fire again -> must remain blocked (ammo still 7, cooldown > 0)
+        repeat(90) { engine.step(50L, FlightCommand(fireMissile = true)) }
+        val at4500Ms = engine.planes.first { it.isLocalPlayer }
+        assertEquals(initialAmmo - 1, at4500Ms.missiles)
+        assertTrue(at4500Ms.missileCooldownMs > 0L)
+
+        // Advance another 600ms (total > 5,000ms) and fire -> 2nd missile launches (ammo becomes 6)
+        repeat(12) { engine.step(50L, FlightCommand(fireMissile = true)) }
+        val at5100Ms = engine.planes.first { it.isLocalPlayer }
+        assertEquals(initialAmmo - 2, at5100Ms.missiles)
+    }
+
+    @Test
+    fun `engine supports up to 20 bots and clamps higher bot counts to 20`() {
+        val cfg20 = MatchSetupConfig(
+            mode = GameMode.SURVIVAL,
+            arena = ArenaId.MOUNTAIN_WARFARE,
+            botCount = 20,
+            itemsEnabled = false,
+        )
+        val engine20 = GameEngine(cfg20, emptyList(), ParticlePool(64))
+        assertEquals(20, engine20.planes.count { !it.isHuman })
+
+        val cfg30 = cfg20.copy(botCount = 30)
+        val engine30 = GameEngine(cfg30, emptyList(), ParticlePool(64))
+        assertEquals(20, engine30.planes.count { !it.isHuman })
+    }
+
+    @Test
+    fun `game level scales bot stats and advances level on target kills`() {
+        val cfg = MatchSetupConfig(
+            mode = GameMode.SURVIVAL,
+            arena = ArenaId.MOUNTAIN_WARFARE,
+            gameLevel = 1,
+            botCount = 6,
+            itemsEnabled = false,
+        )
+        val engine = GameEngine(cfg, emptyList(), ParticlePool(64))
+        assertEquals(1, engine.currentGameLevel)
+
+        // Level 1 targetKills = 5 -> destroy 5 bots to advance to Level 2
+        repeat(5) { idx ->
+            val bIdx = engine.planes.indexOfFirst { !it.isHuman && it.alive }
+            assertTrue(bIdx >= 0)
+            val bot = engine.planes[bIdx]
+            engine.applyDamageToPlane(bIdx, bot.maxHp + bot.armor + 100f, "local_player", WeaponType.LASER)
+        }
+        assertEquals(2, engine.currentGameLevel)
+
+        // Higher level spawns stronger bots
+        val lvl5Engine = GameEngine(cfg.copy(gameLevel = 5, botCount = 1), emptyList(), ParticlePool(64))
+        val lvl1Bot = engine.planes.first { !it.isHuman }
+        val lvl5Bot = lvl5Engine.planes.first { !it.isHuman }
+        assertTrue(lvl5Bot.maxHp > lvl1Bot.maxHp)
+    }
+
+    @Test
+    fun `server team assignment updates local player team and falls back to default when unspecified`() {
+        // Default FFA fallback = 0
+        val ffaEngine = createTestEngine(mode = GameMode.DEATHMATCH, botCount = 0)
+        assertEquals(0, ffaEngine.planes.first { it.isLocalPlayer }.team)
+
+        // Default Team mode fallback = 1
+        val teamEngine = GameEngine(
+            MatchSetupConfig(mode = GameMode.TEAM_BATTLE, isMultiplayer = true, isRoomHost = false, botCount = 0),
+            emptyList(),
+            ParticlePool(64),
+        )
+        assertEquals(1, teamEngine.planes.first { it.isLocalPlayer }.team)
+
+        // Server joined_ack overrides team
+        teamEngine.applyRemoteServerEvent(
+            JSONObject().apply {
+                put("type", "joined_ack")
+                put("assignedTeam", 2)
+            },
+            localUserId = "uid_local",
+        )
+        assertEquals(2, teamEngine.planes.first { it.isLocalPlayer }.team)
+
+        // Server team_assigned dynamically reassigns team
+        teamEngine.applyRemoteServerEvent(
+            JSONObject().apply {
+                put("type", "team_assigned")
+                put("userId", "uid_local")
+                put("team", 1)
+            },
+            localUserId = "uid_local",
+        )
+        assertEquals(1, teamEngine.planes.first { it.isLocalPlayer }.team)
+    }
 }

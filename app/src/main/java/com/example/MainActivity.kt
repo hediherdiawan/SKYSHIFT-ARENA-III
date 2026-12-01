@@ -140,8 +140,8 @@ fun AuthenticatedSkyShiftApp(
         AppScreen.SINGLE_PLAYER_SETUP -> SinglePlayerSetupScreen(
             profile = profile,
             onBack = { viewModel.navigateTo(AppScreen.MAIN_MENU) },
-            onLaunch = { mode, arena, bots, diff, dur, respawn, items, cont, contCfg ->
-                viewModel.launchSinglePlayer(profile, mode, arena, bots, diff, dur, respawn, items, cont, contCfg)
+            onLaunch = { mode, arena, gameLevel, bots, diff, dur, respawn, items, cont, contCfg ->
+                viewModel.launchSinglePlayer(profile, mode, arena, gameLevel, bots, diff, dur, respawn, items, cont, contCfg)
             },
         )
         AppScreen.MULTIPLAYER_LOBBY -> MultiplayerLobbyScreen(
@@ -150,13 +150,13 @@ fun AuthenticatedSkyShiftApp(
             publicRoomsState = publicRoomsState,
             defaultWsEndpoint = settings.wsEndpoint,
             onBack = { viewModel.navigateTo(AppScreen.MAIN_MENU) },
-            onCreateRoom = { arena, mode, isPub, maxP, dur, resp, bots, diff, items, cont, ws ->
+            onCreateRoom = { arena, mode, isPub, maxP, dur, resp, bots, diff, items, cont, gameLevel, ws ->
                 if (profile != null) {
-                    viewModel.createMultiplayerRoom(profile, arena, mode, isPub, maxP, dur, resp, bots, diff, items, cont, ws)
+                    viewModel.createMultiplayerRoom(profile, arena, mode, isPub, maxP, dur, resp, bots, diff, items, cont, gameLevel, ws)
                 }
             },
             onJoinByCode = viewModel::joinRoomByCode,
-            onLaunchRoom = { room, contCfg -> viewModel.launchMultiplayerRoom(profile, room, contCfg) },
+            onLaunchRoom = { room, contCfg, prefTeam -> viewModel.launchMultiplayerRoom(profile, room, contCfg, prefTeam) },
             onLeaveRoom = viewModel::leaveActiveRoom,
         )
         AppScreen.HANGAR -> HangarScreen(

@@ -8,6 +8,7 @@ import com.example.game.model.AutoControlSettings
 import com.example.game.model.BotDifficulty
 import com.example.game.model.DamageStage
 import com.example.game.model.FlightCommand
+import com.example.game.model.GameLevel
 import com.example.game.model.GameMode
 import com.example.game.model.HazardZoneEntity
 import com.example.game.model.ItemCategory
@@ -70,6 +71,8 @@ class GameEngine(
     companion object {
         const val DIVINE_DURATION_MS = 3_000L
         const val EVIL_DURATION_MS = 3_000L
+        const val MISSILE_COOLDOWN_MS = 5_000L
+        const val MAX_BOT_COUNT = 20
         private const val MAX_SAFE_SCORE = Long.MAX_VALUE / 4L
     }
 
@@ -90,6 +93,8 @@ class GameEngine(
 
     var elapsedMatchMs: Long = 0L
     var waveNumber: Int = 1
+    var currentGameLevel: Int = config.gameLevel.coerceIn(1, 10)
+    var levelKillsProgress: Int = 0
     var timeFreezeGlobalMs: Long = 0L
     var alertBanner: String? = null
     private var alertBannerMs: Long = 0L
@@ -111,7 +116,8 @@ class GameEngine(
     private fun spawnInitialEntities() {
         val playerSpec = AircraftCatalog.get(config.playerAircraft)
         val tierBonus = 1f + (config.weaponTier - 1) * 0.08f
-        val playerTeam = if (config.mode.isTeamBased) 1 else 0
+        val defaultTeam = if (config.mode.isTeamBased) 1 else 0
+        val playerTeam = config.preferredTeam?.coerceIn(0, 4) ?: defaultTeam
         planes.add(
             PlaneEntity(
                 id = "local_player",
@@ -135,21 +141,30 @@ class GameEngine(
         )
 
         val shouldSpawnLocalBots = !config.isMultiplayer || config.isRoomHost
+        val clampedConfigBots = config.botCount.coerceIn(0, MAX_BOT_COUNT)
         val effectiveBots = when {
             !shouldSpawnLocalBots -> 0
             config.mode == GameMode.FREE_FLIGHT -> 0
-            config.mode == GameMode.BOSS_BATTLE || config.mode == GameMode.BOSS_RAID -> (config.botCount.coerceAtLeast(1))
-            else -> config.botCount
+            config.mode == GameMode.BOSS_BATTLE || config.mode == GameMode.BOSS_RAID -> clampedConfigBots.coerceAtLeast(1)
+            else -> clampedConfigBots
         }
 
-        val botNames = listOf("Viper-AI", "Kestrel", "Ghost-7", "Ronin", "Valkyrie", "Spectre", "Garuda", "Raptor", "Titan", "Nova", "Cobalt", "Apex")
+        val levelSpec = GameLevel.forNumber(currentGameLevel)
+        val levelMult = levelSpec.statMultiplier
+        val botNames = listOf(
+            "Viper-AI", "Kestrel", "Ghost-7", "Ronin", "Valkyrie",
+            "Spectre", "Garuda", "Raptor", "Titan", "Nova",
+            "Cobalt", "Apex", "Falcon-X", "Tempest", "Mirage",
+            "Banshee", "Phoenix", "Striker", "Zephyr", "Hornet",
+        )
         val aircraftChoices = AircraftId.entries
         for (i in 0 until effectiveBots) {
-            val isBossBot = (config.mode == GameMode.BOSS_BATTLE || config.mode == GameMode.BOSS_RAID) && i == 0
+            val isBossBot = ((config.mode == GameMode.BOSS_BATTLE || config.mode == GameMode.BOSS_RAID) && i == 0) ||
+                (levelSpec.hasBoss && i == 0 && config.mode == GameMode.CAMPAIGN)
             val aId = if (isBossBot) AircraftId.ROMULAN_NIGHTMARE else aircraftChoices[i % aircraftChoices.size]
             val spec = AircraftCatalog.get(aId)
             val ang = (i.toFloat() / effectiveBots.coerceAtLeast(1)) * 6.28318f
-            val spawnR = 680f + (i % 3) * 260f
+            val spawnR = 640f + (i % 4) * 230f
             val sx = (worldW * 0.5f + cos(ang) * spawnR).coerceIn(240f, worldW - 240f)
             val sy = (worldH * 0.5f + sin(ang) * spawnR).coerceIn(240f, worldH - 240f)
             val team = when {
@@ -157,11 +172,11 @@ class GameEngine(
                 config.mode.isTeamBased -> if (i % 2 == 0) 2 else 1
                 else -> 0
             }
-            val bossMult = if (isBossBot) 3.2f else 1f
+            val bossMult = (if (isBossBot) 3.0f else 1f) * levelMult
             planes.add(
                 PlaneEntity(
                     id = "bot_$i",
-                    callsign = if (isBossBot) "OMEGA BOSS" else botNames[i % botNames.size],
+                    callsign = if (isBossBot) "OMEGA BOSS L$currentGameLevel" else botNames[i % botNames.size],
                     isHuman = false,
                     isLocalPlayer = false,
                     team = team,
@@ -185,6 +200,7 @@ class GameEngine(
         if (config.itemsEnabled && shouldSpawnLocalBots) {
             repeat(8) { spawnRandomItem(allowRareAndSpecial = false) }
         }
+        pushAlert(levelSpec.title.uppercase())
         listener?.onBattleCry(config.playerAircraft)
     }
 
@@ -719,10 +735,10 @@ class GameEngine(
             }
         }
 
-        // Missile Fire
+        // Missile Fire (Strictly 5 seconds / 5,000 ms cooldown per shot)
         if (cmd.fireMissile && missileCd <= 0L && (missiles > 0 || p.isDivineActive)) {
             val weapon = spec.secondaryWeapon
-            missileCd = weapon.cooldownMs
+            missileCd = MISSILE_COOLDOWN_MS
             if (!p.isDivineActive) missiles = (missiles - 1).coerceAtLeast(0)
             val target = AutoControlBrain.selectPriorityTarget(p, planes, cosmicBoss)
             val mx = p.x + dirX * (p.radius + 18f)
@@ -1098,11 +1114,55 @@ class GameEngine(
                 )
                 if (atk.isLocalPlayer) {
                     listener?.onKillStreak(nextStreak)
+                    advanceGameLevelProgress()
                 }
                 pushKillFeed("${atk.callsign} destroyed ${target.callsign}")
             }
         } else {
             planes[targetIndex] = target.copy(hp = nextHp, armor = nextArmor)
+        }
+    }
+
+    private fun advanceGameLevelProgress() {
+        val currentSpec = GameLevel.forNumber(currentGameLevel)
+        levelKillsProgress++
+        if (currentGameLevel < 10 && levelKillsProgress >= currentSpec.targetKills) {
+            currentGameLevel++
+            levelKillsProgress = 0
+            val nextSpec = GameLevel.forNumber(currentGameLevel)
+            val lIdx = planes.indexOfFirst { it.isLocalPlayer }
+            if (lIdx >= 0) {
+                val p = planes[lIdx]
+                planes[lIdx] = p.copy(
+                    hp = (p.hp + p.maxHp * 0.25f).coerceAtMost(p.maxHp),
+                    energy = p.maxEnergy,
+                )
+            }
+            pushAlert("LEVEL UP! ${nextSpec.title.uppercase()}")
+            listener?.onSfx(SfxType.DIVINE)
+            if (nextSpec.hasBoss && (!config.isMultiplayer || config.isRoomHost)) {
+                val bossSpec = AircraftCatalog.get(AircraftId.ROMULAN_NIGHTMARE)
+                val bossMult = 2.6f * nextSpec.statMultiplier
+                planes.add(
+                    PlaneEntity(
+                        id = "wave_bot_${nextEntityId++}",
+                        callsign = "STAGE $currentGameLevel BOSS",
+                        isHuman = false,
+                        isLocalPlayer = false,
+                        team = if (config.mode.isTeamBased) 2 else 0,
+                        aircraftId = AircraftId.ROMULAN_NIGHTMARE,
+                        x = Random.nextFloat() * (worldW - 500f) + 250f,
+                        y = Random.nextFloat() * (worldH - 500f) + 250f,
+                        hp = bossSpec.maxHp * bossMult,
+                        maxHp = bossSpec.maxHp * bossMult,
+                        armor = bossSpec.maxArmor * bossMult,
+                        maxArmor = bossSpec.maxArmor * bossMult,
+                        energy = bossSpec.maxEnergy,
+                        maxEnergy = bossSpec.maxEnergy,
+                        isBotBoss = true,
+                    )
+                )
+            }
         }
     }
 
@@ -1279,6 +1339,7 @@ class GameEngine(
         }
 
         if (config.mode == GameMode.SURVIVAL || config.mode == GameMode.COOP_SURVIVAL ||
+            config.mode == GameMode.CAMPAIGN ||
             (config.continuousPlay && (config.continuousConfig.infiniteWaves || config.continuousConfig.endlessEnemy))
         ) {
             waveSpawnCooldownMs -= dtMs
@@ -1286,12 +1347,14 @@ class GameEngine(
                 waveSpawnCooldownMs = 14_000L
                 waveNumber++
                 val aliveBots = planes.count { !it.isHuman && it.alive }
-                if (aliveBots < 8) {
+                val botCap = maxOf(8, config.botCount.coerceIn(0, MAX_BOT_COUNT))
+                if (aliveBots < botCap) {
                     val idx = planes.size
                     val aId = AircraftId.entries[idx % AircraftId.entries.size]
                     val spec = AircraftCatalog.get(aId)
+                    val levelMult = GameLevel.forNumber(currentGameLevel).statMultiplier
                     val isBoss = config.continuousPlay && config.continuousConfig.bossSpawn && (waveNumber % 3 == 0)
-                    val mult = if (isBoss) 2.5f else 1f
+                    val mult = (if (isBoss) 2.5f else 1f) * levelMult
                     planes.add(
                         PlaneEntity(
                             id = "wave_bot_${nextEntityId++}",
@@ -1486,6 +1549,30 @@ class GameEngine(
                     )
                 }
             }
+            "joined_ack" -> {
+                if (event.has("assignedTeam")) {
+                    val serverTeam = event.optInt("assignedTeam", 0).coerceIn(0, 4)
+                    val idx = planes.indexOfFirst { it.isLocalPlayer }
+                    if (idx >= 0) {
+                        planes[idx] = planes[idx].copy(team = serverTeam)
+                        if (serverTeam > 0) {
+                            pushAlert("SERVER ASSIGNED TEAM $serverTeam")
+                        }
+                    }
+                }
+            }
+            "team_assigned" -> {
+                val uid = event.optString("userId")
+                val assignedTeam = event.optInt("team", 0).coerceIn(0, 4)
+                val targetId = if (uid == localUserId) "local_player" else "remote_$uid"
+                val idx = planes.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                    planes[idx] = planes[idx].copy(team = assignedTeam)
+                    if (targetId == "local_player") {
+                        pushAlert(if (assignedTeam > 0) "TEAM UPDATED: TEAM $assignedTeam" else "TEAM UPDATED: FFA")
+                    }
+                }
+            }
             "reconnect_restored" -> {
                 val pObj = event.optJSONObject("player")
                 if (pObj != null) {
@@ -1498,6 +1585,7 @@ class GameEngine(
                             hp = pObj.optDouble("hp", p.hp.toDouble()).toFloat(),
                             armor = pObj.optDouble("armor", p.armor.toDouble()).toFloat(),
                             alive = pObj.optBoolean("alive", p.alive),
+                            team = pObj.optInt("team", p.team),
                         )
                         pushAlert("RECONNECTED • COMBAT STATE RESTORED")
                     }
@@ -1523,6 +1611,7 @@ class GameEngine(
         val remSec = (totalSec - (elapsedMatchMs / 1000L).toInt()).coerceAtLeast(0)
         val unlimited = config.mode == GameMode.FREE_FLIGHT ||
             (config.continuousPlay && config.continuousConfig.unlimitedTime)
+        val levelSpec = GameLevel.forNumber(currentGameLevel)
 
         return ArenaUiSnapshot(
             mode = config.mode,
@@ -1536,9 +1625,14 @@ class GameEngine(
             ammo = local?.ammo ?: 0,
             missiles = local?.missiles ?: 0,
             maxMissiles = local?.maxMissiles ?: 12,
+            missileCooldownRemainingMs = local?.missileCooldownMs ?: 0L,
             score = local?.score ?: 0L,
             kills = local?.kills ?: 0,
             deaths = local?.deaths ?: 0,
+            gameLevel = currentGameLevel,
+            levelKillsProgress = levelKillsProgress,
+            levelTargetKills = levelSpec.targetKills,
+            playerTeam = local?.team ?: 0,
             wave = waveNumber,
             timeRemainingSec = remSec,
             unlimitedTime = unlimited,

@@ -30,6 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -96,6 +97,7 @@ import com.example.ui.theme.PanelElevated
 import com.example.ui.theme.PanelSurface
 import com.example.ui.theme.PlasmaViolet
 import com.example.ui.theme.SolarGold
+import com.example.ui.theme.TextPrimary
 import kotlin.math.hypot
 
 @Composable
@@ -199,6 +201,9 @@ fun GameScreen(
                 callsign = callsign,
                 aircraftId = config.playerAircraft.name,
                 isHost = config.isRoomHost,
+                modeId = config.mode.name,
+                teamBased = config.mode.isTeamBased,
+                preferredTeam = config.preferredTeam,
             )
         }
         onDispose {
@@ -407,7 +412,17 @@ fun GameScreen(
                             color = ElectricCyan,
                             modifier = Modifier.fillMaxWidth().height(4.dp),
                         )
-                        Text("MSL ${uiSnapshot.missiles}/${uiSnapshot.maxMissiles} • ${uiSnapshot.transformForm.label}", style = MaterialTheme.typography.labelSmall, color = SolarGold)
+                        val teamLabel = when (uiSnapshot.playerTeam) {
+                            1 -> "TEAM BLUE"
+                            2 -> "TEAM RED"
+                            0 -> "FFA"
+                            else -> "TEAM ${uiSnapshot.playerTeam}"
+                        }
+                        Text(
+                            "MSL ${uiSnapshot.missiles}/${uiSnapshot.maxMissiles} • LVL ${uiSnapshot.gameLevel} (${uiSnapshot.levelKillsProgress}/${uiSnapshot.levelTargetKills}) • $teamLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SolarGold,
+                        )
                     }
                 }
 
@@ -415,6 +430,7 @@ fun GameScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xB8081020))) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("LVL ${uiSnapshot.gameLevel}", style = MaterialTheme.typography.labelLarge, color = EmeraldShield)
                             Text("SCR ${uiSnapshot.score}", style = MaterialTheme.typography.labelLarge, color = SolarGold)
                             Text("K ${uiSnapshot.kills}", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
                             Text(
@@ -507,27 +523,37 @@ fun GameScreen(
             // Quick Auto-Control Pills Bar
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val ac = uiSnapshot.autoControls
+                val hudChipColors = FilterChipDefaults.filterChipColors(
+                    containerColor = Color(0xBB0C1528),
+                    labelColor = TextPrimary,
+                    selectedContainerColor = ElectricCyan,
+                    selectedLabelColor = DeepOrbit,
+                )
                 FilterChip(
                     selected = ac.autoAim,
                     onClick = { engine.autoControls = ac.copy(autoAim = !ac.autoAim) },
+                    colors = hudChipColors,
                     label = { Text("A-AIM", style = MaterialTheme.typography.labelSmall) },
                     modifier = Modifier.testTag("hud_auto_aim_chip"),
                 )
                 FilterChip(
                     selected = ac.autoRoam,
                     onClick = { engine.autoControls = ac.copy(autoRoam = !ac.autoRoam) },
+                    colors = hudChipColors,
                     label = { Text("A-ROAM", style = MaterialTheme.typography.labelSmall) },
                     modifier = Modifier.testTag("hud_auto_roam_chip"),
                 )
                 FilterChip(
                     selected = ac.autoEvade,
                     onClick = { engine.autoControls = ac.copy(autoEvade = !ac.autoEvade) },
+                    colors = hudChipColors,
                     label = { Text("A-EVADE", style = MaterialTheme.typography.labelSmall) },
                     modifier = Modifier.testTag("hud_auto_evade_chip"),
                 )
                 FilterChip(
                     selected = ac.autoShoot,
                     onClick = { engine.autoControls = ac.copy(autoShoot = !ac.autoShoot) },
+                    colors = hudChipColors,
                     label = { Text("A-SHOOT", style = MaterialTheme.typography.labelSmall) },
                     modifier = Modifier.testTag("hud_auto_shoot_chip"),
                 )
@@ -574,7 +600,15 @@ fun GameScreen(
                         enabled = !(uiSnapshot.autoControls.autoEvade && uiSnapshot.divineRemainingMs <= 0L),
                         onHoldChange = { fireHeld = it },
                     )
-                    CombatActionButton("MSL", Color(0xFFFF9100), "btn_missile") { missileTap = true }
+                    val mslCdMs = uiSnapshot.missileCooldownRemainingMs
+                    val mslReady = mslCdMs <= 0L && uiSnapshot.missiles > 0
+                    val mslLabel = if (mslCdMs > 0L) "MSL ${"%.1f".format(mslCdMs / 1000f)}s" else "MSL"
+                    CombatActionButton(
+                        label = mslLabel,
+                        color = if (mslReady) Color(0xFFFF9100) else Color(0xFF90A4AE),
+                        tag = "btn_missile",
+                        enabled = mslReady,
+                    ) { missileTap = true }
                     CombatActionButton("SPEC", PlasmaViolet, "btn_special") { specialTap = true }
                     CombatActionButton("XFRM", Color(0xFFFF80AB), "btn_transform") { transformTap = true }
                 }
@@ -622,8 +656,8 @@ fun GameScreen(
                             style = MaterialTheme.typography.headlineLarge,
                             color = if (uiSnapshot.victory) EmeraldShield else SolarGold,
                         )
-                        Text("Score: ${uiSnapshot.score}", style = MaterialTheme.typography.titleLarge)
-                        Text("Kills: ${uiSnapshot.kills}  •  Deaths: ${uiSnapshot.deaths}", style = MaterialTheme.typography.bodyLarge)
+                        Text("Score: ${uiSnapshot.score}", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                        Text("Kills: ${uiSnapshot.kills}  •  Deaths: ${uiSnapshot.deaths}", style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
                         Spacer(Modifier.height(6.dp))
                         Button(
                             onClick = onExitArena,
@@ -650,12 +684,12 @@ private fun AutoControlOverlayCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("AUTO CONTROL PRIORITY: EVADE > ROAM > AIM > SHOOT", style = MaterialTheme.typography.labelSmall, color = SolarGold)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Auto Aim Assist: ${auto.aimAssistPercent.toInt()}%", style = MaterialTheme.typography.bodyMedium)
+                Text("Auto Aim Assist: ${auto.aimAssistPercent.toInt()}%", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                 Switch(checked = auto.autoAim, onCheckedChange = { onChange(auto.copy(autoAim = it)) })
             }
             Slider(value = auto.aimAssistPercent, onValueChange = { onChange(auto.copy(aimAssistPercent = it)) }, valueRange = 0f..100f)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Auto Shoot Intensity: ${auto.shootIntensityPercent.toInt()}%", style = MaterialTheme.typography.bodyMedium)
+                Text("Auto Shoot Intensity: ${auto.shootIntensityPercent.toInt()}%", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                 Switch(checked = auto.autoShoot, onCheckedChange = { onChange(auto.copy(autoShoot = it)) })
             }
             Slider(value = auto.shootIntensityPercent, onValueChange = { onChange(auto.copy(shootIntensityPercent = it)) }, valueRange = 0f..100f)
@@ -757,13 +791,17 @@ private fun CombatActionButton(
     label: String,
     color: Color,
     tag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = Color(0xAA0C1528),
             contentColor = color,
+            disabledContainerColor = Color(0x77101824),
+            disabledContentColor = Color(0xFF90A4AE),
         ),
         modifier = Modifier
             .heightIn(min = 48.dp)

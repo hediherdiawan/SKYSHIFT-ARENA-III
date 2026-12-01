@@ -40,10 +40,10 @@ enum class WeaponType(
     LASER("Laser", 18f, 160L, 1750f),
     PLASMA_CANNON("Plasma Cannon", 28f, 260L, 1080f),
     GATLING("Gatling", 8f, 55L, 1340f),
-    ROCKET("Rocket", 36f, 450L, 860f, isMissile = true),
-    GUIDED_MISSILE("Guided Missile", 46f, 700L, 760f, isMissile = true),
-    HOMING_MISSILE("Homing Missile", 54f, 850L, 800f, isMissile = true),
-    CLUSTER_MISSILE("Cluster Missile", 32f, 950L, 720f, isMissile = true),
+    ROCKET("Rocket", 36f, 5000L, 860f, isMissile = true),
+    GUIDED_MISSILE("Guided Missile", 46f, 5000L, 760f, isMissile = true),
+    HOMING_MISSILE("Homing Missile", 54f, 5000L, 800f, isMissile = true),
+    CLUSTER_MISSILE("Cluster Missile", 32f, 5000L, 720f, isMissile = true),
     EMP("EMP Pulse", 22f, 2400L, 0f, isSpecial = true),
     NUCLEAR_MISSILE("Nuclear Missile", 140f, 5000L, 620f, isMissile = true, isSpecial = true),
     MEGA_LASER("Mega Laser", 95f, 3200L, 0f, isSpecial = true),
@@ -164,4 +164,30 @@ enum class GraphicsQuality(
     MEDIUM("MEDIUM", 768, 300, true, false),
     HIGH("HIGH", 1024, 450, true, true),
     ULTRA("ULTRA", 1408, 650, true, true),
+}
+
+enum class GameLevel(
+    val levelNumber: Int,
+    val title: String,
+    val recommendedArena: ArenaId,
+    val defaultBots: Int,
+    val statMultiplier: Float,
+    val targetKills: Int,
+    val hasBoss: Boolean,
+) {
+    LEVEL_1(1, "Lvl 1: Recon Skirmish", ArenaId.MOUNTAIN_WARFARE, 4, 0.85f, 5, false),
+    LEVEL_2(2, "Lvl 2: Alpine Ambush", ArenaId.MOUNTAIN_WARFARE, 6, 0.95f, 7, false),
+    LEVEL_3(3, "Lvl 3: Coastal Raid", ArenaId.TROPICAL_ISLAND, 8, 1.05f, 9, true),
+    LEVEL_4(4, "Lvl 4: Neon Lockdown", ArenaId.NEON_MEGACITY, 10, 1.15f, 11, false),
+    LEVEL_5(5, "Lvl 5: Magma Gauntlet", ArenaId.VOLCANIC_HELL, 12, 1.25f, 13, true),
+    LEVEL_6(6, "Lvl 6: Blizzard Storm", ArenaId.ARCTIC_STORM, 14, 1.36f, 15, false),
+    LEVEL_7(7, "Lvl 7: Sandstorm Siege", ArenaId.DESERT_WARZONE, 16, 1.48f, 17, true),
+    LEVEL_8(8, "Lvl 8: Void Anomaly", ArenaId.GRAVITY_ANOMALY, 17, 1.60f, 19, false),
+    LEVEL_9(9, "Lvl 9: Omega Armada", ArenaId.NEON_MEGACITY, 19, 1.74f, 22, true),
+    LEVEL_10(10, "Lvl 10: Final Overlord", ArenaId.GRAVITY_ANOMALY, 20, 1.90f, 25, true);
+
+    companion object {
+        fun forNumber(num: Int): GameLevel =
+            entries.firstOrNull { it.levelNumber == num } ?: LEVEL_1
+    }
 }

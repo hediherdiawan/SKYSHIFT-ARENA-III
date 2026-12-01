@@ -108,11 +108,12 @@ service cloud.firestore {
              data.playerCount is int && data.playerCount >= 1 && data.playerCount <= data.maxPlayers &&
              data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 60 &&
              data.respawnEnabled is bool &&
-             data.botCount is int && data.botCount >= 0 && data.botCount <= 12 &&
+             data.botCount is int && data.botCount >= 0 && data.botCount <= 20 &&
              data.botDifficulty in ['BEGINNER', 'NORMAL', 'ADVANCED', 'ELITE', 'NIGHTMARE'] &&
              data.itemsEnabled is bool &&
              data.continuousPlay is bool &&
              data.wsEndpoint is string && data.wsEndpoint.size() <= 200 &&
+             (!('gameLevel' in data) || (data.gameLevel is int && data.gameLevel >= 1 && data.gameLevel <= 10)) &&
              isValidStringArray(data.memberUids, 16, 1) &&
              (!('joinCodeProof' in data) || (data.joinCodeProof is string && data.joinCodeProof.size() <= 12)) &&
              isValidTimestamp(data.createdAt) &&
@@ -267,7 +268,7 @@ service cloud.firestore {
                          'roomCode', 'hostUserId', 'hostCallsign', 'arenaId', 'modeId',
                          'visibility', 'status', 'maxPlayers', 'playerCount', 'durationMinutes',
                          'respawnEnabled', 'botCount', 'botDifficulty', 'itemsEnabled',
-                         'continuousPlay', 'wsEndpoint', 'memberUids', 'joinCodeProof', 'createdAt', 'updatedAt'
+                         'continuousPlay', 'gameLevel', 'wsEndpoint', 'memberUids', 'joinCodeProof', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidRoom(incoming());
 
@@ -284,7 +285,7 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'arenaId', 'modeId', 'visibility', 'status', 'maxPlayers', 'playerCount',
                             'durationMinutes', 'respawnEnabled', 'botCount', 'botDifficulty',
-                            'itemsEnabled', 'continuousPlay', 'wsEndpoint', 'memberUids', 'updatedAt'
+                            'itemsEnabled', 'continuousPlay', 'gameLevel', 'wsEndpoint', 'memberUids', 'updatedAt'
                           ])) ||
                          // Action 2: Authenticated player joins or leaves room
                          ((existing().visibility == 'PUBLIC' ||

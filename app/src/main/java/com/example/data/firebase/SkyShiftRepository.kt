@@ -533,6 +533,7 @@ class SkyShiftRepository(
         botDifficulty: String,
         itemsEnabled: Boolean,
         continuousPlay: Boolean,
+        gameLevel: Int = 1,
         wsEndpoint: String,
     ): Result<MultiplayerRoom> {
         var path = "rooms"
@@ -554,10 +555,11 @@ class SkyShiftRepository(
                 "playerCount" to 1L,
                 "durationMinutes" to durationMinutes.toLong().coerceIn(1L, 60L),
                 "respawnEnabled" to respawnEnabled,
-                "botCount" to botCount.toLong().coerceIn(0L, 12L),
+                "botCount" to botCount.toLong().coerceIn(0L, 20L),
                 "botDifficulty" to botDifficulty,
                 "itemsEnabled" to itemsEnabled,
                 "continuousPlay" to continuousPlay,
+                "gameLevel" to gameLevel.toLong().coerceIn(1L, 10L),
                 "wsEndpoint" to wsEndpoint.take(200),
                 "memberUids" to listOf(uid),
                 "createdAt" to FieldValue.serverTimestamp(),

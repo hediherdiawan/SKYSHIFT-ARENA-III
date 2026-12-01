@@ -95,6 +95,7 @@ data class MultiplayerRoom(
     val botDifficulty: String = "NORMAL",
     val itemsEnabled: Boolean = true,
     val continuousPlay: Boolean = false,
+    val gameLevel: Long = 1L,
     val wsEndpoint: String = "",
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,

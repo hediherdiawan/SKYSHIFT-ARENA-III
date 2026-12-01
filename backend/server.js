@@ -11,6 +11,8 @@ const RESPAWN_DELAY_MS = 2500;
 const MAX_SAFE_SCORE = Number.MAX_SAFE_INTEGER;
 const MAX_FRAME_BYTES = 65536;
 const MAX_PLAYERS_PER_ROOM = 16;
+const MAX_BOTS_PER_ROOM = 20;
+const TEAM_BASED_MODES = new Set(["TEAM_BATTLE", "COOP_SURVIVAL", "BOSS_RAID", "CAPTURE_THE_CORE"]);
 
 const GOOGLE_CERTS_URL =
   "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
@@ -156,6 +158,9 @@ function getOrCreateRoom(roomCode) {
     room = {
       roomCode: safeCode,
       hostUserId: null,
+      modeId: "DEATHMATCH",
+      teamBased: false,
+      teamAssignments: new Map(), // uid -> server-assigned team (0..4)
       players: new Map(), // verified human uid -> PlayerState (isHuman: true)
       bots: new Map(), // botId -> BotState (isHuman: false)
       activeEvilBossId: null,
@@ -167,6 +172,37 @@ function getOrCreateRoom(roomCode) {
     rooms.set(safeCode, room);
   }
   return room;
+}
+
+function resolvePlayerTeam(room, uid, msg = {}, existing = null) {
+  if (room.teamAssignments && room.teamAssignments.has(uid)) {
+    return { team: room.teamAssignments.get(uid), source: "SERVER" };
+  }
+  if (msg.serverTeam !== undefined && msg.serverTeam !== null && Number.isInteger(Number(msg.serverTeam))) {
+    const t = finiteNum(msg.serverTeam, 0, 0, 4);
+    if (room.teamAssignments) room.teamAssignments.set(uid, t);
+    return { team: t, source: "SERVER" };
+  }
+  if (existing && Number.isInteger(existing.team)) {
+    return { team: existing.team, source: "SERVER" };
+  }
+  if (room.teamBased) {
+    if (room.modeId === "COOP_SURVIVAL" || room.modeId === "BOSS_RAID") {
+      return { team: 1, source: "SERVER" };
+    }
+    let team1Count = 0;
+    let team2Count = 0;
+    for (const p of room.players.values()) {
+      if (p.team === 1) team1Count++;
+      else if (p.team === 2) team2Count++;
+    }
+    const balancedTeam = team1Count <= team2Count ? 1 : 2;
+    return { team: balancedTeam, source: "SERVER" };
+  }
+  if (msg.team !== undefined && msg.team !== null && Number.isInteger(Number(msg.team)) && Number(msg.team) >= 0) {
+    return { team: finiteNum(msg.team, 0, 0, 4), source: "CLIENT" };
+  }
+  return { team: 0, source: "DEFAULT" };
 }
 
 function findEntity(room, entityId) {
@@ -645,11 +681,20 @@ function createServer() {
         if (!room.hostUserId || msg.isHost === true) {
           if (!room.hostUserId) room.hostUserId = uid;
         }
+        if (msg.modeId) {
+          room.modeId = String(msg.modeId).trim().toUpperCase().slice(0, 40);
+        }
+        if (typeof msg.teamBased === "boolean") {
+          room.teamBased = msg.teamBased || TEAM_BASED_MODES.has(room.modeId);
+        } else if (TEAM_BASED_MODES.has(room.modeId)) {
+          room.teamBased = true;
+        }
 
         const existing = room.players.get(uid);
         const reconnected = Boolean(existing && existing.connected === false);
         const baseHp = finiteNum(msg.maxHp, existing ? existing.baseMaxHp : 130, 50, 5000);
         const baseArmor = finiteNum(msg.maxArmor, existing ? existing.baseMaxArmor : 80, 0, 5000);
+        const resolvedTeam = resolvePlayerTeam(room, uid, msg, existing);
 
         const playerState = {
           userId: uid,
@@ -680,7 +725,7 @@ function createServer() {
           savedPreBossArmor: existing ? existing.savedPreBossArmor : baseArmor,
           respawnAt: existing ? existing.respawnAt : 0,
           transformForm: existing ? existing.transformForm : "NONE",
-          team: finiteNum(msg.team, existing ? existing.team : 0, 0, 4),
+          team: resolvedTeam.team,
           connected: true,
           disconnectedAt: 0,
         };
@@ -694,6 +739,8 @@ function createServer() {
               userId: uid,
               hostUserId: room.hostUserId,
               isHost: room.hostUserId === uid,
+              assignedTeam: playerState.team,
+              teamSource: resolvedTeam.source,
               player: {
                 userId: playerState.userId,
                 score: playerState.score,
@@ -701,12 +748,13 @@ function createServer() {
                 hp: playerState.hp,
                 armor: playerState.armor,
                 alive: playerState.alive,
+                team: playerState.team,
               },
               snapshot: buildSnapshotPayload(room),
             })
           )
         );
-        broadcast(room, { type: "player_joined", userId: uid, callsign: playerState.callsign }, socket);
+        broadcast(room, { type: "player_joined", userId: uid, callsign: playerState.callsign, team: playerState.team }, socket);
         return;
       }
 
@@ -760,7 +808,7 @@ function createServer() {
       } else if (type === "bot_snapshot") {
         // Only the room host publishes authoritative bot positions; server enforces isHuman = false
         if (currentRoom.hostUserId !== currentUserId) return;
-        const arr = Array.isArray(msg.bots) ? msg.bots.slice(0, 16) : [];
+        const arr = Array.isArray(msg.bots) ? msg.bots.slice(0, MAX_BOTS_PER_ROOM) : [];
         const nextBots = new Map();
         for (const b of arr) {
           const bid = String(b.id || "");
@@ -790,6 +838,23 @@ function createServer() {
           });
         }
         currentRoom.bots = nextBots;
+      } else if (type === "assign_team") {
+        // Host / server team assignment override
+        if (currentRoom.hostUserId !== currentUserId) return;
+        const targetUid = String(msg.targetUserId || "");
+        if (!targetUid) return;
+        const nextTeam = finiteNum(msg.team, 0, 0, 4);
+        currentRoom.teamAssignments.set(targetUid, nextTeam);
+        const targetPlayer = currentRoom.players.get(targetUid);
+        if (targetPlayer) {
+          targetPlayer.team = nextTeam;
+        }
+        broadcast(currentRoom, {
+          type: "team_assigned",
+          userId: targetUid,
+          team: nextTeam,
+          teamSource: "SERVER",
+        });
       } else if (type === "item_spawn") {
         if (currentRoom.hostUserId !== currentUserId) return;
         broadcast(
@@ -903,6 +968,7 @@ if (require.main === module) {
 
 module.exports = {
   getOrCreateRoom,
+  resolvePlayerTeam,
   validatePickupRequest,
   validateDamageClaim,
   tickRoomTimers,
@@ -913,4 +979,5 @@ module.exports = {
   decodeWsFrames,
   DIVINE_DURATION_MS,
   EVIL_DURATION_MS,
+  MAX_BOTS_PER_ROOM,
 };

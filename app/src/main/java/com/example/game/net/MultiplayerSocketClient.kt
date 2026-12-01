@@ -70,6 +70,9 @@ class MultiplayerSocketClient {
     private var lastCallsign: String = ""
     private var lastAircraftId: String = ""
     private var lastIsHost: Boolean = false
+    private var lastModeId: String = "DEATHMATCH"
+    private var lastTeamBased: Boolean = false
+    private var lastPreferredTeam: Int? = null
     private var intentionalClose = false
     private var reconnectAttempts = 0
     private var forceRefreshToken = false
@@ -86,6 +89,9 @@ class MultiplayerSocketClient {
     private val _serverHostUserId = MutableStateFlow<String?>(null)
     val serverHostUserId: StateFlow<String?> = _serverHostUserId.asStateFlow()
 
+    private val _localAssignedTeam = MutableStateFlow<Int?>(null)
+    val localAssignedTeam: StateFlow<Int?> = _localAssignedTeam.asStateFlow()
+
     var onServerEvent: ((JSONObject) -> Unit)? = null
 
     fun connect(
@@ -95,6 +101,9 @@ class MultiplayerSocketClient {
         callsign: String,
         aircraftId: String,
         isHost: Boolean,
+        modeId: String = "DEATHMATCH",
+        teamBased: Boolean = false,
+        preferredTeam: Int? = null,
     ) {
         val clean = endpoint.trim()
         if (clean.isBlank() || roomCode.isBlank() || (!clean.startsWith("ws://") && !clean.startsWith("wss://"))) {
@@ -107,6 +116,10 @@ class MultiplayerSocketClient {
         lastCallsign = callsign
         lastAircraftId = aircraftId
         lastIsHost = isHost
+        lastModeId = modeId
+        lastTeamBased = teamBased
+        lastPreferredTeam = preferredTeam
+        _localAssignedTeam.value = preferredTeam
         intentionalClose = false
         reconnectAttempts = 0
         forceRefreshToken = false
@@ -150,6 +163,9 @@ class MultiplayerSocketClient {
                             put("aircraftId", lastAircraftId)
                             put("isHost", lastIsHost)
                             put("isHuman", true)
+                            put("modeId", lastModeId)
+                            put("teamBased", lastTeamBased)
+                            lastPreferredTeam?.let { put("team", it) }
                         }
                         webSocket.send(joinMsg.toString())
                     }
@@ -163,7 +179,20 @@ class MultiplayerSocketClient {
                                     json.optString("hostUserId").takeIf { it.isNotBlank() }?.let {
                                         _serverHostUserId.value = it
                                     }
+                                    if (json.has("assignedTeam")) {
+                                        _localAssignedTeam.value = json.optInt("assignedTeam", 0)
+                                    } else {
+                                        json.optJSONObject("player")?.takeIf { it.has("team") }?.let {
+                                            _localAssignedTeam.value = it.optInt("team", 0)
+                                        }
+                                    }
                                     json.optJSONObject("snapshot")?.let { parseSnapshot(it) }
+                                    onServerEvent?.invoke(json)
+                                }
+                                "team_assigned" -> {
+                                    if (json.optString("userId") == lastUserId && json.has("team")) {
+                                        _localAssignedTeam.value = json.optInt("team", 0)
+                                    }
                                     onServerEvent?.invoke(json)
                                 }
                                 "auth_error" -> {

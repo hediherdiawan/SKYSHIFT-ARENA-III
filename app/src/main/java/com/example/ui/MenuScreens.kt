@@ -41,12 +41,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -71,14 +75,18 @@ import com.example.game.model.AircraftCatalog
 import com.example.game.model.ArenaId
 import com.example.game.model.BotDifficulty
 import com.example.game.model.ContinuousPlayConfig
+import com.example.game.model.GameLevel
 import com.example.game.model.GameMode
 import com.example.ui.theme.CrimsonBoss
 import com.example.ui.theme.DeepOrbit
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldShield
+import com.example.ui.theme.OutlineTactical
 import com.example.ui.theme.PanelElevated
 import com.example.ui.theme.PanelSurface
 import com.example.ui.theme.SolarGold
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -132,11 +140,12 @@ fun MainMenuScreen(
                     if (profile != null) {
                         OutlinedButton(
                             onClick = { onClaimDaily(profile) },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SolarGold),
                             modifier = Modifier.heightIn(min = 48.dp).testTag("daily_reward_button"),
                         ) {
                             Icon(Icons.Default.Star, contentDescription = "Daily Reward", tint = SolarGold)
                             Spacer(Modifier.width(6.dp))
-                            Text("DAILY", style = MaterialTheme.typography.labelLarge)
+                            Text("DAILY", style = MaterialTheme.typography.labelLarge, color = SolarGold)
                         }
                     }
                     IconButton(
@@ -235,11 +244,16 @@ fun MainMenuScreen(
         if (statusMessage != null) {
             Snackbar(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                containerColor = PanelElevated,
+                contentColor = TextPrimary,
                 action = {
-                    OutlinedButton(onClick = onDismissStatus) { Text("OK") }
+                    OutlinedButton(
+                        onClick = onDismissStatus,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricCyan),
+                    ) { Text("OK", color = ElectricCyan) }
                 },
             ) {
-                Text(statusMessage)
+                Text(statusMessage, color = TextPrimary)
             }
         }
     }
@@ -274,6 +288,14 @@ private fun MenuTile(
     }
 }
 
+@Composable
+private fun skyShiftChipColors(): SelectableChipColors = FilterChipDefaults.filterChipColors(
+    containerColor = PanelSurface,
+    labelColor = TextPrimary,
+    selectedContainerColor = ElectricCyan,
+    selectedLabelColor = DeepOrbit,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SinglePlayerSetupScreen(
@@ -282,6 +304,7 @@ fun SinglePlayerSetupScreen(
     onLaunch: (
         mode: GameMode,
         arena: ArenaId,
+        gameLevel: Int,
         botCount: Int,
         difficulty: BotDifficulty,
         durationMin: Int,
@@ -293,6 +316,7 @@ fun SinglePlayerSetupScreen(
 ) {
     BackHandler { onBack() }
     var selectedMode by remember { mutableStateOf(GameMode.SURVIVAL) }
+    var selectedLevel by remember { mutableStateOf(GameLevel.LEVEL_1) }
     var selectedArena by remember { mutableStateOf(ArenaId.MOUNTAIN_WARFARE) }
     var selectedDiff by remember { mutableStateOf(BotDifficulty.NORMAL) }
     var botCount by remember { mutableIntStateOf(5) }
@@ -301,6 +325,7 @@ fun SinglePlayerSetupScreen(
     var itemsEnabled by remember { mutableStateOf(true) }
     var continuousPlay by remember { mutableStateOf(false) }
     var contConfig by remember { mutableStateOf(ContinuousPlayConfig()) }
+    val chipColors = skyShiftChipColors()
 
     val scroll = rememberScrollState()
     Column(
@@ -314,12 +339,35 @@ fun SinglePlayerSetupScreen(
     ) {
         ScreenHeader("SINGLE PLAYER SORTIE", onBack)
 
+        Text("GAME LEVEL (STAGE 1 - 10)", style = MaterialTheme.typography.labelLarge, color = SolarGold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GameLevel.entries.forEach { lvl ->
+                FilterChip(
+                    selected = selectedLevel == lvl,
+                    onClick = {
+                        selectedLevel = lvl
+                        selectedArena = lvl.recommendedArena
+                        botCount = lvl.defaultBots.coerceIn(0, 20)
+                    },
+                    colors = chipColors,
+                    label = { Text("LVL ${lvl.levelNumber}") },
+                )
+            }
+        }
+        Text(
+            text = "${selectedLevel.title} • Enemy x${selectedLevel.statMultiplier} • Target: ${selectedLevel.targetKills} Kills" +
+                if (selectedLevel.hasBoss) " • STAGE BOSS" else "",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+        )
+
         Text("GAME MODE", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GameMode.entries.filter { !it.isMultiplayer }.forEach { mode ->
                 FilterChip(
                     selected = selectedMode == mode,
                     onClick = { selectedMode = mode },
+                    colors = chipColors,
                     label = { Text(mode.title) },
                 )
             }
@@ -331,27 +379,30 @@ fun SinglePlayerSetupScreen(
                 FilterChip(
                     selected = selectedArena == arena,
                     onClick = { selectedArena = arena },
+                    colors = chipColors,
                     label = { Text(arena.title) },
                 )
             }
         }
         Text(selectedArena.subtitle, style = MaterialTheme.typography.bodyMedium, color = SolarGold)
 
-        Text("BOT AI DIFFICULTY & COUNT ($botCount BOTS)", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("BOT AI DIFFICULTY & COUNT ($botCount / 20 BOTS)", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BotDifficulty.entries.forEach { diff ->
                 FilterChip(
                     selected = selectedDiff == diff,
                     onClick = { selectedDiff = diff },
+                    colors = chipColors,
                     label = { Text(diff.label) },
                 )
             }
         }
         Slider(
             value = botCount.toFloat(),
-            onValueChange = { botCount = it.toInt() },
-            valueRange = 0f..10f,
-            steps = 9,
+            onValueChange = { botCount = it.toInt().coerceIn(0, 20) },
+            valueRange = 0f..20f,
+            steps = 19,
+            colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan),
         )
 
         Text("MATCH DURATION: $durationMin MIN", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
@@ -360,14 +411,15 @@ fun SinglePlayerSetupScreen(
             onValueChange = { durationMin = it.toInt().coerceAtLeast(1) },
             valueRange = 1f..20f,
             steps = 18,
+            colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan),
         )
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Auto Respawn", style = MaterialTheme.typography.titleMedium)
+            Text("Auto Respawn", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             Switch(checked = respawn, onCheckedChange = { respawn = it })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Item Drops (Regular, Rare, Anomaly, Divine, Evil)", style = MaterialTheme.typography.titleMedium)
+            Text("Item Drops (Regular, Rare, Anomaly, Divine, Evil)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             Switch(checked = itemsEnabled, onCheckedChange = { itemsEnabled = it })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -381,12 +433,23 @@ fun SinglePlayerSetupScreen(
 
         Button(
             onClick = {
-                onLaunch(selectedMode, selectedArena, botCount, selectedDiff, durationMin, respawn, itemsEnabled, continuousPlay, contConfig)
+                onLaunch(
+                    selectedMode,
+                    selectedArena,
+                    selectedLevel.levelNumber,
+                    botCount,
+                    selectedDiff,
+                    durationMin,
+                    respawn,
+                    itemsEnabled,
+                    continuousPlay,
+                    contConfig,
+                )
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("launch_single_player_button"),
             colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = DeepOrbit),
         ) {
-            Text("DEPLOY INTO ARENA", style = MaterialTheme.typography.labelLarge)
+            Text("DEPLOY INTO ARENA", style = MaterialTheme.typography.labelLarge, color = DeepOrbit)
         }
     }
 }
@@ -410,15 +473,18 @@ fun MultiplayerLobbyScreen(
         difficulty: BotDifficulty,
         itemsEnabled: Boolean,
         continuousPlay: Boolean,
+        gameLevel: Int,
         wsEndpoint: String,
     ) -> Unit,
     onJoinByCode: (String) -> Unit,
-    onLaunchRoom: (MultiplayerRoom, ContinuousPlayConfig) -> Unit,
+    onLaunchRoom: (MultiplayerRoom, ContinuousPlayConfig, Int?) -> Unit,
     onLeaveRoom: () -> Unit,
 ) {
     BackHandler { onBack() }
     var selectedMode by remember { mutableStateOf(GameMode.DEATHMATCH) }
     var selectedArena by remember { mutableStateOf(ArenaId.NEON_MEGACITY) }
+    var selectedGameLevel by remember { mutableIntStateOf(1) }
+    var preferredTeam by remember { mutableStateOf<Int?>(null) }
     var isPublic by remember { mutableStateOf(true) }
     var maxPlayers by remember { mutableIntStateOf(8) }
     var durationMin by remember { mutableIntStateOf(5) }
@@ -431,6 +497,7 @@ fun MultiplayerLobbyScreen(
     var joinCode by remember { mutableStateOf("") }
     val resolvedEndpoint = defaultWsEndpoint.trim()
     val hasServerEndpoint = resolvedEndpoint.startsWith("wss://") || resolvedEndpoint.startsWith("ws://")
+    val chipColors = skyShiftChipColors()
 
     val scroll = rememberScrollState()
     Column(
@@ -453,29 +520,52 @@ fun MultiplayerLobbyScreen(
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ACTIVE ROOM: ${activeRoom.roomCode}", style = MaterialTheme.typography.headlineMedium, color = EmeraldShield)
-                    Text("Host: ${activeRoom.hostCallsign}  •  Mode: ${activeRoom.modeId}  •  Map: ${activeRoom.arenaId}")
-                    Text("Pilots: ${activeRoom.playerCount}/${activeRoom.maxPlayers}  •  Bots: ${activeRoom.botCount} (${activeRoom.botDifficulty})")
+                    Text(
+                        "Host: ${activeRoom.hostCallsign}  •  Mode: ${activeRoom.modeId}  •  Map: ${activeRoom.arenaId}  •  Lvl ${activeRoom.gameLevel}",
+                        color = TextPrimary,
+                    )
+                    Text(
+                        "Pilots: ${activeRoom.playerCount}/${activeRoom.maxPlayers}  •  Bots: ${activeRoom.botCount} (${activeRoom.botDifficulty})",
+                        color = TextSecondary,
+                    )
                     val roomWs = activeRoom.wsEndpoint.ifBlank { resolvedEndpoint }
                     Text(
                         text = if (roomWs.isNotBlank()) "Server: Auto-Connected ($roomWs)" else "Server: Cloud Run deployment pending",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (roomWs.isNotBlank()) ElectricCyan else SolarGold,
                     )
+                    Text("TEAM ASSIGNMENT", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            null to "Auto (Server / Default)",
+                            1 to "Team 1 (Blue)",
+                            2 to "Team 2 (Red)",
+                        ).forEach { (teamVal, label) ->
+                            FilterChip(
+                                selected = preferredTeam == teamVal,
+                                onClick = { preferredTeam = teamVal },
+                                colors = chipColors,
+                                label = { Text(label) },
+                            )
+                        }
+                    }
                     if (activeRoom.continuousPlay) {
                         ContinuousPlayPanel(contConfig) { contConfig = it }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
-                            onClick = { onLaunchRoom(activeRoom, contConfig) },
+                            onClick = { onLaunchRoom(activeRoom, contConfig, preferredTeam) },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldShield, contentColor = DeepOrbit),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("launch_mp_match_button"),
                         ) {
-                            Text("START COMBAT")
+                            Text("START COMBAT", color = DeepOrbit)
                         }
                         OutlinedButton(
                             onClick = onLeaveRoom,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text("LEAVE")
+                            Text("LEAVE", color = TextPrimary)
                         }
                     }
                 }
@@ -487,27 +577,35 @@ fun MultiplayerLobbyScreen(
             OutlinedTextField(
                 value = joinCode,
                 onValueChange = { joinCode = it.uppercase().take(6) },
-                label = { Text("Join Code (6 chars)") },
+                label = { Text("Join Code (6 chars)", color = TextSecondary) },
                 singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedBorderColor = ElectricCyan,
+                    unfocusedBorderColor = OutlineTactical,
+                    cursorColor = ElectricCyan,
+                ),
                 modifier = Modifier.weight(1f).testTag("join_room_code_input"),
             )
             Button(
                 onClick = { onJoinByCode(joinCode) },
                 enabled = joinCode.length == 6,
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = DeepOrbit),
                 modifier = Modifier.heightIn(min = 52.dp).testTag("join_room_button"),
             ) {
-                Text("JOIN")
+                Text("JOIN", color = DeepOrbit)
             }
         }
 
         // Public Rooms List
         Text("PUBLIC ROOMS", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
         when (publicRoomsState) {
-            is UiState.Loading -> Text("Scanning frequencies...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            is UiState.Loading -> Text("Scanning frequencies...", color = TextSecondary)
             is UiState.Error -> Text(publicRoomsState.message, color = CrimsonBoss)
             is UiState.Success -> {
                 if (publicRoomsState.data.isEmpty()) {
-                    Text("No active public rooms yet. Create one below!", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("No active public rooms yet. Create one below!", color = TextSecondary)
                 } else {
                     publicRoomsState.data.forEach { room ->
                         Card(
@@ -516,8 +614,8 @@ fun MultiplayerLobbyScreen(
                         ) {
                             Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column {
-                                    Text("${room.roomCode} • ${room.modeId}", style = MaterialTheme.typography.titleMedium, color = ElectricCyan)
-                                    Text("${room.arenaId} • Host: ${room.hostCallsign} (${room.playerCount}/${room.maxPlayers})", style = MaterialTheme.typography.bodyMedium)
+                                    Text("${room.roomCode} • ${room.modeId} • Lvl ${room.gameLevel}", style = MaterialTheme.typography.titleMedium, color = ElectricCyan)
+                                    Text("${room.arenaId} • Host: ${room.hostCallsign} (${room.playerCount}/${room.maxPlayers})", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                                 }
                                 Text("JOIN", style = MaterialTheme.typography.labelLarge, color = SolarGold)
                             }
@@ -537,6 +635,7 @@ fun MultiplayerLobbyScreen(
                         selectedMode = mode
                         if (mode == GameMode.CONTINUOUS_PLAY) continuousPlay = true
                     },
+                    colors = chipColors,
                     label = { Text(mode.title) },
                 )
             }
@@ -546,10 +645,36 @@ fun MultiplayerLobbyScreen(
                 FilterChip(
                     selected = selectedArena == arena,
                     onClick = { selectedArena = arena },
+                    colors = chipColors,
                     label = { Text(arena.title) },
                 )
             }
         }
+
+        Text("ROOM GAME LEVEL (LVL $selectedGameLevel)", style = MaterialTheme.typography.labelMedium, color = SolarGold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GameLevel.entries.forEach { lvl ->
+                FilterChip(
+                    selected = selectedGameLevel == lvl.levelNumber,
+                    onClick = { selectedGameLevel = lvl.levelNumber },
+                    colors = chipColors,
+                    label = { Text("L${lvl.levelNumber}") },
+                )
+            }
+        }
+
+        Text("BOT DIFFICULTY", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BotDifficulty.entries.forEach { d ->
+                FilterChip(
+                    selected = diff == d,
+                    onClick = { diff = d },
+                    colors = chipColors,
+                    label = { Text(d.label) },
+                )
+            }
+        }
+
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -573,30 +698,55 @@ fun MultiplayerLobbyScreen(
                         "Tidak perlu input URL manual. Deploy backend/deploy-cloud-run.sh ke Google Cloud Run agar endpoint WSS aktif otomatis."
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = TextSecondary,
                 )
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Public Room (visible in lobby)", style = MaterialTheme.typography.titleMedium)
+            Text("Public Room (visible in lobby)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             Switch(checked = isPublic, onCheckedChange = { isPublic = it })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Continuous Play (No time/score cap)", style = MaterialTheme.typography.titleMedium)
+            Text("Continuous Play (No time/score cap)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             Switch(checked = continuousPlay, onCheckedChange = { continuousPlay = it })
         }
-        Text("Max Players: $maxPlayers  •  Bots: $botCount (${diff.label})", style = MaterialTheme.typography.labelMedium)
-        Slider(value = maxPlayers.toFloat(), onValueChange = { maxPlayers = it.toInt() }, valueRange = 2f..16f, steps = 13)
-        Slider(value = botCount.toFloat(), onValueChange = { botCount = it.toInt() }, valueRange = 0f..12f, steps = 11)
+        Text("Max Players: $maxPlayers  •  Bots: $botCount / 20 (${diff.label})", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+        Slider(
+            value = maxPlayers.toFloat(),
+            onValueChange = { maxPlayers = it.toInt() },
+            valueRange = 2f..16f,
+            steps = 13,
+            colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan),
+        )
+        Slider(
+            value = botCount.toFloat(),
+            onValueChange = { botCount = it.toInt().coerceIn(0, 20) },
+            valueRange = 0f..20f,
+            steps = 19,
+            colors = SliderDefaults.colors(thumbColor = SolarGold, activeTrackColor = SolarGold),
+        )
 
         Button(
             onClick = {
-                onCreateRoom(selectedArena, selectedMode, isPublic, maxPlayers, durationMin, respawn, botCount, diff, itemsEnabled, continuousPlay, resolvedEndpoint)
+                onCreateRoom(
+                    selectedArena,
+                    selectedMode,
+                    isPublic,
+                    maxPlayers,
+                    durationMin,
+                    respawn,
+                    botCount,
+                    diff,
+                    itemsEnabled,
+                    continuousPlay,
+                    selectedGameLevel,
+                    resolvedEndpoint,
+                )
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("create_room_button"),
             colors = ButtonDefaults.buttonColors(containerColor = SolarGold, contentColor = DeepOrbit),
         ) {
-            Text("CREATE ROOM", style = MaterialTheme.typography.labelLarge)
+            Text("CREATE ROOM", style = MaterialTheme.typography.labelLarge, color = DeepOrbit)
         }
     }
 }
@@ -627,7 +777,7 @@ fun ContinuousPlayPanel(
 @Composable
 private fun ToggleLine(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
         Switch(checked = checked, onCheckedChange = onToggle)
     }
 }
@@ -642,6 +792,6 @@ fun ScreenHeader(title: String, onBack: () -> Unit) {
         IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("back_button")) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = ElectricCyan)
         }
-        Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
+        Text(title, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
     }
 }

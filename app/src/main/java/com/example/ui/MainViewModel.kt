@@ -183,6 +183,7 @@ class MainViewModel(
         _matchConfig.value = MatchSetupConfig(
             mode = GameMode.SURVIVAL,
             arena = ArenaId.MOUNTAIN_WARFARE,
+            gameLevel = 1,
             playerAircraft = aircraft,
             selectedSkinId = profile?.selectedSkinId ?: "DEFAULT",
             weaponTier = (profile?.weaponTier ?: 1L).toInt(),
@@ -201,6 +202,7 @@ class MainViewModel(
         profile: UserProfile?,
         mode: GameMode,
         arena: ArenaId,
+        gameLevel: Int,
         botCount: Int,
         difficulty: BotDifficulty,
         durationMin: Int,
@@ -213,10 +215,11 @@ class MainViewModel(
         _matchConfig.value = MatchSetupConfig(
             mode = mode,
             arena = arena,
+            gameLevel = gameLevel.coerceIn(1, 10),
             playerAircraft = aircraft,
             selectedSkinId = profile?.selectedSkinId ?: "DEFAULT",
             weaponTier = (profile?.weaponTier ?: 1L).toInt(),
-            botCount = botCount,
+            botCount = botCount.coerceIn(0, 20),
             botDifficulty = difficulty,
             durationMinutes = durationMin,
             respawnEnabled = respawn,
@@ -287,6 +290,7 @@ class MainViewModel(
         botDifficulty: BotDifficulty,
         itemsEnabled: Boolean,
         continuousPlay: Boolean,
+        gameLevel: Int,
         wsEndpoint: String,
     ) {
         viewModelScope.launch {
@@ -301,10 +305,11 @@ class MainViewModel(
                 maxPlayers = maxPlayers,
                 durationMinutes = durationMinutes,
                 respawnEnabled = respawnEnabled,
-                botCount = botCount,
+                botCount = botCount.coerceIn(0, 20),
                 botDifficulty = botDifficulty.name,
                 itemsEnabled = itemsEnabled,
                 continuousPlay = continuousPlay || mode == GameMode.CONTINUOUS_PLAY,
+                gameLevel = gameLevel.coerceIn(1, 10),
                 wsEndpoint = resolvedWs,
             ).onSuccess { room ->
                 _activeRoom.value = room
@@ -336,7 +341,12 @@ class MainViewModel(
         _activeRoom.value = null
     }
 
-    fun launchMultiplayerRoom(profile: UserProfile?, room: MultiplayerRoom, continuousConfig: ContinuousPlayConfig) {
+    fun launchMultiplayerRoom(
+        profile: UserProfile?,
+        room: MultiplayerRoom,
+        continuousConfig: ContinuousPlayConfig,
+        preferredTeam: Int? = null,
+    ) {
         val mode = GameMode.entries.firstOrNull { it.name == room.modeId } ?: GameMode.DEATHMATCH
         val arena = ArenaId.entries.firstOrNull { it.name == room.arenaId } ?: ArenaId.MOUNTAIN_WARFARE
         val diff = BotDifficulty.entries.firstOrNull { it.name == room.botDifficulty } ?: BotDifficulty.NORMAL
@@ -351,10 +361,11 @@ class MainViewModel(
         _matchConfig.value = MatchSetupConfig(
             mode = mode,
             arena = arena,
+            gameLevel = room.gameLevel.toInt().coerceIn(1, 10),
             playerAircraft = aircraft,
             selectedSkinId = profile?.selectedSkinId ?: "DEFAULT",
             weaponTier = (profile?.weaponTier ?: 1L).toInt(),
-            botCount = room.botCount.toInt(),
+            botCount = room.botCount.toInt().coerceIn(0, 20),
             botDifficulty = diff,
             durationMinutes = room.durationMinutes.toInt(),
             respawnEnabled = room.respawnEnabled,
@@ -365,6 +376,7 @@ class MainViewModel(
             isRoomHost = (room.hostUserId == currentUserId),
             roomCode = room.roomCode,
             wsEndpoint = room.wsEndpoint.ifBlank { _settings.value.wsEndpoint },
+            preferredTeam = preferredTeam,
         )
         navigateTo(AppScreen.IN_GAME)
     }

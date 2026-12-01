@@ -238,9 +238,19 @@ test("Multiplayer rooms: public list, private list blocked, join by code, termin
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const now = new Date(Date.now() - 5000);
 
-  // Create public and private rooms using roomCode as doc ID
+  // Create public and private rooms using roomCode as doc ID (including max 20 bots & gameLevel)
   await assertSucceeds(
-    aliceDb.collection("rooms").doc("PUB123").set(validRoomPayload(ALICE_UID, "PUB123", "PUBLIC", now))
+    aliceDb.collection("rooms").doc("PUB123").set({
+      ...validRoomPayload(ALICE_UID, "PUB123", "PUBLIC", now),
+      botCount: 20,
+      gameLevel: 5,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("rooms").doc("BAD21B").set({
+      ...validRoomPayload(ALICE_UID, "BAD21B", "PUBLIC", now),
+      botCount: 21,
+    })
   );
   await assertSucceeds(
     aliceDb.collection("rooms").doc("PRV789").set(validRoomPayload(ALICE_UID, "PRV789", "PRIVATE", now))

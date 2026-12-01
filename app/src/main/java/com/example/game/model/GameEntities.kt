@@ -164,6 +164,7 @@ data class ContinuousPlayConfig(
 data class MatchSetupConfig(
     val mode: GameMode = GameMode.SURVIVAL,
     val arena: ArenaId = ArenaId.MOUNTAIN_WARFARE,
+    val gameLevel: Int = 1,
     val playerAircraft: AircraftId = AircraftId.GUNDAM_STRIKER,
     val selectedSkinId: String = "DEFAULT",
     val weaponTier: Int = 1,
@@ -178,6 +179,7 @@ data class MatchSetupConfig(
     val isRoomHost: Boolean = true,
     val roomCode: String = "",
     val wsEndpoint: String = "",
+    val preferredTeam: Int? = null,
 )
 
 data class FlightCommand(
@@ -351,9 +353,14 @@ data class ArenaUiSnapshot(
     val ammo: Int = 999,
     val missiles: Int = 8,
     val maxMissiles: Int = 12,
+    val missileCooldownRemainingMs: Long = 0L,
     val score: Long = 0L,
     val kills: Int = 0,
     val deaths: Int = 0,
+    val gameLevel: Int = 1,
+    val levelKillsProgress: Int = 0,
+    val levelTargetKills: Int = 5,
+    val playerTeam: Int = 0,
     val wave: Int = 1,
     val timeRemainingSec: Int = 300,
     val unlimitedTime: Boolean = false,

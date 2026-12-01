@@ -25,11 +25,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,10 +53,13 @@ import com.example.ui.theme.CrimsonBoss
 import com.example.ui.theme.DeepOrbit
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldShield
+import com.example.ui.theme.OutlineTactical
 import com.example.ui.theme.PanelElevated
 import com.example.ui.theme.PanelSurface
 import com.example.ui.theme.PlasmaViolet
 import com.example.ui.theme.SolarGold
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 
 @Composable
 fun HangarScreen(
@@ -102,10 +108,11 @@ fun HangarScreen(
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(id.displayName, style = MaterialTheme.typography.titleLarge, color = spec.accentColor)
-                        Text(id.role, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(id.role, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                         Text(
                             "HP ${spec.maxHp.toInt()} • ARM ${spec.maxArmor.toInt()} • SPD ${spec.baseSpeed.toInt()}",
                             style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
                         )
                         Text(
                             "Weapons: ${spec.primaryWeapon.displayName} / ${spec.secondaryWeapon.displayName} / ${spec.specialWeapon.displayName}",
@@ -175,7 +182,7 @@ fun InventoryScreen(
                 ) {
                     Column {
                         Text("GLOBAL WEAPON TIER: ${profile.weaponTier} / 10", style = MaterialTheme.typography.titleLarge, color = SolarGold)
-                        Text("+8% Hull, Armor & Weapon Damage per tier", style = MaterialTheme.typography.bodyMedium)
+                        Text("+8% Hull, Armor & Weapon Damage per tier", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     }
                     Button(
                         onClick = { onUpgradeWeapon(profile) },
@@ -197,7 +204,7 @@ fun InventoryScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(skinId.replace('_', ' '), style = MaterialTheme.typography.titleMedium)
+                        Text(skinId.replace('_', ' '), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                         Button(
                             onClick = { onSkinAction(profile, skinId, cost) },
                             enabled = !active,
@@ -211,7 +218,7 @@ fun InventoryScreen(
 
             Text("ACHIEVEMENTS (${profile.achievementIds.size})", style = MaterialTheme.typography.labelLarge, color = PlasmaViolet)
             if (profile.achievementIds.isEmpty()) {
-                Text("Complete sorties to unlock pilot achievements!", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Complete sorties to unlock pilot achievements!", color = TextSecondary)
             } else {
                 Text(profile.achievementIds.joinToString("  •  "), style = MaterialTheme.typography.bodyMedium, color = EmeraldShield)
             }
@@ -219,11 +226,11 @@ fun InventoryScreen(
 
         Text("RECENT MATCH HISTORY", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
         when (matchHistoryState) {
-            is UiState.Loading -> Text("Loading combat logs...")
+            is UiState.Loading -> Text("Loading combat logs...", color = TextSecondary)
             is UiState.Error -> Text(matchHistoryState.message, color = CrimsonBoss)
             is UiState.Success -> {
                 if (matchHistoryState.data.isEmpty()) {
-                    Text("No completed sorties recorded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("No completed sorties recorded yet.", color = TextSecondary)
                 } else {
                     matchHistoryState.data.take(10).forEach { m ->
                         Card(colors = CardDefaults.cardColors(containerColor = PanelSurface)) {
@@ -232,8 +239,8 @@ fun InventoryScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column {
-                                    Text("${m.modeId} • ${m.arenaId}", style = MaterialTheme.typography.titleMedium)
-                                    Text("${m.aircraftId} • K:${m.kills} D:${m.deaths} • ${m.durationSeconds}s", style = MaterialTheme.typography.bodyMedium)
+                                    Text("${m.modeId} • ${m.arenaId}", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                    Text("${m.aircraftId} • K:${m.kills} D:${m.deaths} • ${m.durationSeconds}s", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                                 }
                                 Text(
                                     text = if (m.victory) "WIN ${m.score}" else "SCORE ${m.score}",
@@ -282,7 +289,7 @@ fun MissionsScreen(
                 ) {
                     Column {
                         Text("DAILY LOGIN SUPPLY", style = MaterialTheme.typography.titleLarge, color = SolarGold)
-                        Text("Current Streak: ${profile.dailyStreak} Days", style = MaterialTheme.typography.bodyMedium)
+                        Text("Current Streak: ${profile.dailyStreak} Days", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     }
                     Button(
                         onClick = { onClaimDaily(profile) },
@@ -295,7 +302,7 @@ fun MissionsScreen(
         }
 
         when (missionsState) {
-            is UiState.Loading -> Text("Syncing mission objectives...")
+            is UiState.Loading -> Text("Syncing mission objectives...", color = TextSecondary)
             is UiState.Error -> Text(missionsState.message, color = CrimsonBoss)
             is UiState.Success -> {
                 missionsState.data.forEach { m ->
@@ -304,7 +311,7 @@ fun MissionsScreen(
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(m.title, style = MaterialTheme.typography.titleMedium)
+                                    Text(m.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                                     Text("${m.progress}/${m.target}  •  +${m.rewardCoins} C / +${m.rewardXp} XP", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
                                 }
                                 if (profile != null) {
@@ -344,11 +351,11 @@ fun LeaderboardScreen(
     ) {
         ScreenHeader("GLOBAL LEADERBOARD", onBack)
         when (leaderboardState) {
-            is UiState.Loading -> Text("Loading top pilots...")
+            is UiState.Loading -> Text("Loading top pilots...", color = TextSecondary)
             is UiState.Error -> Text(leaderboardState.message, color = CrimsonBoss)
             is UiState.Success -> {
                 if (leaderboardState.data.isEmpty()) {
-                    Text("No ranked pilots yet. Complete a ranked sortie!", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("No ranked pilots yet. Complete a ranked sortie!", color = TextSecondary)
                 } else {
                     leaderboardState.data.forEachIndexed { idx, entry ->
                         Card(colors = CardDefaults.cardColors(containerColor = if (idx == 0) PanelElevated else PanelSurface)) {
@@ -361,8 +368,8 @@ fun LeaderboardScreen(
                                     Text("#${idx + 1}", style = MaterialTheme.typography.headlineMedium, color = if (idx < 3) SolarGold else ElectricCyan)
                                     Spacer(Modifier.width(14.dp))
                                     Column {
-                                        Text(entry.callsign, style = MaterialTheme.typography.titleMedium)
-                                        Text("LVL ${entry.level} • ${entry.aircraftId} • Kills: ${entry.totalKills}", style = MaterialTheme.typography.bodyMedium)
+                                        Text(entry.callsign, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                        Text("LVL ${entry.level} • ${entry.aircraftId} • Kills: ${entry.totalKills}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                                     }
                                 }
                                 Text("${entry.highScore}", style = MaterialTheme.typography.headlineMedium, color = EmeraldShield)
@@ -384,6 +391,12 @@ fun SettingsScreen(
 ) {
     BackHandler { onBack() }
     val scroll = rememberScrollState()
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = PanelSurface,
+        labelColor = TextPrimary,
+        selectedContainerColor = ElectricCyan,
+        selectedLabelColor = DeepOrbit,
+    )
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -396,14 +409,26 @@ fun SettingsScreen(
         ScreenHeader("SYSTEM SETTINGS", onBack)
 
         Text("AUDIO MIXER", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
-        Text("Voice Announcement Volume: ${(settings.voiceVolume * 100).toInt()}%")
-        Slider(value = settings.voiceVolume, onValueChange = { onUpdateSettings(settings.copy(voiceVolume = it)) })
+        Text("Voice Announcement Volume: ${(settings.voiceVolume * 100).toInt()}%", color = TextPrimary)
+        Slider(
+            value = settings.voiceVolume,
+            onValueChange = { onUpdateSettings(settings.copy(voiceVolume = it)) },
+            colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan),
+        )
 
-        Text("Combat SFX Volume: ${(settings.sfxVolume * 100).toInt()}%")
-        Slider(value = settings.sfxVolume, onValueChange = { onUpdateSettings(settings.copy(sfxVolume = it)) })
+        Text("Combat SFX Volume: ${(settings.sfxVolume * 100).toInt()}%", color = TextPrimary)
+        Slider(
+            value = settings.sfxVolume,
+            onValueChange = { onUpdateSettings(settings.copy(sfxVolume = it)) },
+            colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan),
+        )
 
-        Text("Music Volume: ${(settings.musicVolume * 100).toInt()}%")
-        Slider(value = settings.musicVolume, onValueChange = { onUpdateSettings(settings.copy(musicVolume = it)) })
+        Text("Music Volume: ${(settings.musicVolume * 100).toInt()}%", color = TextPrimary)
+        Slider(
+            value = settings.musicVolume,
+            onValueChange = { onUpdateSettings(settings.copy(musicVolume = it)) },
+            colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan),
+        )
 
         Text("GRAPHICS QUALITY", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -411,6 +436,7 @@ fun SettingsScreen(
                 FilterChip(
                     selected = settings.graphicsQuality == q,
                     onClick = { onUpdateSettings(settings.copy(graphicsQuality = q)) },
+                    colors = chipColors,
                     label = { Text(q.label) },
                 )
             }
@@ -419,33 +445,50 @@ fun SettingsScreen(
         Text("DEFAULT AUTO CONTROLS", style = MaterialTheme.typography.labelLarge, color = SolarGold)
         val auto = settings.defaultAutoControls
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Auto Aim")
+            Text("Auto Aim", color = TextPrimary)
             Switch(checked = auto.autoAim, onCheckedChange = { onUpdateSettings(settings.copy(defaultAutoControls = auto.copy(autoAim = it))) })
         }
-        Text("Aim Assist: ${auto.aimAssistPercent.toInt()}%")
-        Slider(value = auto.aimAssistPercent, onValueChange = { onUpdateSettings(settings.copy(defaultAutoControls = auto.copy(aimAssistPercent = it))) }, valueRange = 0f..100f)
+        Text("Aim Assist: ${auto.aimAssistPercent.toInt()}%", color = TextSecondary)
+        Slider(
+            value = auto.aimAssistPercent,
+            onValueChange = { onUpdateSettings(settings.copy(defaultAutoControls = auto.copy(aimAssistPercent = it))) },
+            valueRange = 0f..100f,
+            colors = SliderDefaults.colors(thumbColor = SolarGold, activeTrackColor = SolarGold),
+        )
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Auto Roam")
+            Text("Auto Roam", color = TextPrimary)
             Switch(checked = auto.autoRoam, onCheckedChange = { onUpdateSettings(settings.copy(defaultAutoControls = auto.copy(autoRoam = it))) })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Auto Evade (Disables Weapons)")
+            Text("Auto Evade (Disables Weapons)", color = TextPrimary)
             Switch(checked = auto.autoEvade, onCheckedChange = { onUpdateSettings(settings.copy(defaultAutoControls = auto.copy(autoEvade = it))) })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Auto Shoot")
+            Text("Auto Shoot", color = TextPrimary)
             Switch(checked = auto.autoShoot, onCheckedChange = { onUpdateSettings(settings.copy(defaultAutoControls = auto.copy(autoShoot = it))) })
         }
-        Text("Fire Intensity: ${auto.shootIntensityPercent.toInt()}%")
-        Slider(value = auto.shootIntensityPercent, onValueChange = { onUpdateSettings(settings.copy(defaultAutoControls = auto.copy(shootIntensityPercent = it))) }, valueRange = 0f..100f)
+        Text("Fire Intensity: ${auto.shootIntensityPercent.toInt()}%", color = TextSecondary)
+        Slider(
+            value = auto.shootIntensityPercent,
+            onValueChange = { onUpdateSettings(settings.copy(defaultAutoControls = auto.copy(shootIntensityPercent = it))) },
+            valueRange = 0f..100f,
+            colors = SliderDefaults.colors(thumbColor = SolarGold, activeTrackColor = SolarGold),
+        )
 
         OutlinedTextField(
             value = settings.wsEndpoint,
             onValueChange = { onUpdateSettings(settings.copy(wsEndpoint = it)) },
-            label = { Text("Advanced: Custom WebSocket Override (Auto-synced from Cloud Run)") },
-            placeholder = { Text("Auto-configured via BuildConfig / Firestore app_config") },
+            label = { Text("Advanced: Custom WebSocket Override (Auto-synced from Cloud Run)", color = TextSecondary) },
+            placeholder = { Text("Auto-configured via BuildConfig / Firestore app_config", color = TextSecondary) },
             singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                focusedBorderColor = ElectricCyan,
+                unfocusedBorderColor = OutlineTactical,
+                cursorColor = ElectricCyan,
+            ),
             modifier = Modifier.fillMaxWidth(),
         )
     }
