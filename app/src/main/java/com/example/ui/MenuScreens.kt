@@ -428,8 +428,9 @@ fun MultiplayerLobbyScreen(
     var itemsEnabled by remember { mutableStateOf(true) }
     var continuousPlay by remember { mutableStateOf(false) }
     var contConfig by remember { mutableStateOf(ContinuousPlayConfig()) }
-    var wsUrl by remember { mutableStateOf(defaultWsEndpoint) }
     var joinCode by remember { mutableStateOf("") }
+    val resolvedEndpoint = defaultWsEndpoint.trim()
+    val hasServerEndpoint = resolvedEndpoint.startsWith("wss://") || resolvedEndpoint.startsWith("ws://")
 
     val scroll = rememberScrollState()
     Column(
@@ -454,7 +455,12 @@ fun MultiplayerLobbyScreen(
                     Text("ACTIVE ROOM: ${activeRoom.roomCode}", style = MaterialTheme.typography.headlineMedium, color = EmeraldShield)
                     Text("Host: ${activeRoom.hostCallsign}  •  Mode: ${activeRoom.modeId}  •  Map: ${activeRoom.arenaId}")
                     Text("Pilots: ${activeRoom.playerCount}/${activeRoom.maxPlayers}  •  Bots: ${activeRoom.botCount} (${activeRoom.botDifficulty})")
-                    Text("WebSocket: ${activeRoom.wsEndpoint}", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+                    val roomWs = activeRoom.wsEndpoint.ifBlank { resolvedEndpoint }
+                    Text(
+                        text = if (roomWs.isNotBlank()) "Server: Auto-Connected ($roomWs)" else "Server: Cloud Run deployment pending",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (roomWs.isNotBlank()) ElectricCyan else SolarGold,
+                    )
                     if (activeRoom.continuousPlay) {
                         ContinuousPlayPanel(contConfig) { contConfig = it }
                     }
@@ -544,13 +550,33 @@ fun MultiplayerLobbyScreen(
                 )
             }
         }
-        OutlinedTextField(
-            value = wsUrl,
-            onValueChange = { wsUrl = it },
-            label = { Text("Authoritative WebSocket Server URL") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.dp,
+                    if (hasServerEndpoint) EmeraldShield.copy(alpha = 0.6f) else SolarGold.copy(alpha = 0.6f),
+                    RoundedCornerShape(12.dp),
+                ),
+            colors = CardDefaults.cardColors(containerColor = PanelSurface),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (hasServerEndpoint) "CLOUD RUN MULTIPLAYER: AUTO-CONFIGURED" else "CLOUD RUN SERVER PENDING",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (hasServerEndpoint) EmeraldShield else SolarGold,
+                )
+                Text(
+                    text = if (hasServerEndpoint) {
+                        "Endpoint terhubung otomatis ($resolvedEndpoint) + Firebase Auth token aktif."
+                    } else {
+                        "Tidak perlu input URL manual. Deploy backend/deploy-cloud-run.sh ke Google Cloud Run agar endpoint WSS aktif otomatis."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Public Room (visible in lobby)", style = MaterialTheme.typography.titleMedium)
             Switch(checked = isPublic, onCheckedChange = { isPublic = it })
@@ -565,7 +591,7 @@ fun MultiplayerLobbyScreen(
 
         Button(
             onClick = {
-                onCreateRoom(selectedArena, selectedMode, isPublic, maxPlayers, durationMin, respawn, botCount, diff, itemsEnabled, continuousPlay, wsUrl)
+                onCreateRoom(selectedArena, selectedMode, isPublic, maxPlayers, durationMin, respawn, botCount, diff, itemsEnabled, continuousPlay, resolvedEndpoint)
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("create_room_button"),
             colors = ButtonDefaults.buttonColors(containerColor = SolarGold, contentColor = DeepOrbit),

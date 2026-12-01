@@ -284,4 +284,17 @@ test("Multiplayer rooms: public list, private list blocked, join by code, termin
       updatedAt: new Date(Date.now() - 100),
     })
   );
+
+  // app_config is read-only for signed-in users, blocked for unauth and client writes
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("app_config").doc("multiplayer").get());
+  await assertFails(
+    aliceDb.collection("app_config").doc("multiplayer").set({ wsEndpoint: "wss://evil.example/ws" })
+  );
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("app_config").doc("multiplayer").set({
+      wsEndpoint: "wss://skyshift-arena-ws.example.run.app/ws",
+    });
+  });
+  await assertSucceeds(bobDb.collection("app_config").doc("multiplayer").get());
 });

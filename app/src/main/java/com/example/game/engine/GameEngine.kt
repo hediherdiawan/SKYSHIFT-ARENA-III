@@ -20,6 +20,7 @@ import com.example.game.model.ProjectileEntity
 import com.example.game.model.TransformForm
 import com.example.game.model.WeaponType
 import com.example.game.net.RemotePilotState
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -37,7 +38,21 @@ interface EngineEventListener {
     fun onEvilBossSpawned()
     fun onBattleCry(aircraftId: AircraftId)
     fun onPickupItem(itemId: Long, itemType: ItemType)
-    fun onDamageDealt(targetId: String, damage: Float, weapon: WeaponType)
+    fun onDamageDealt(attackerId: String, targetId: String, damage: Float, weapon: WeaponType)
+    fun onWeaponFired(
+        ownerId: String,
+        weapon: WeaponType,
+        x: Float,
+        y: Float,
+        vx: Float,
+        vy: Float,
+        headingDeg: Float,
+        damage: Float,
+        targetId: String?,
+        isMissile: Boolean,
+        isSpecial: Boolean,
+    ) {}
+    fun onItemSpawned(item: ItemDropEntity) {}
 }
 
 /**
@@ -119,9 +134,11 @@ class GameEngine(
             )
         )
 
-        val effectiveBots = when (config.mode) {
-            GameMode.FREE_FLIGHT -> 0
-            GameMode.BOSS_BATTLE, GameMode.BOSS_RAID -> (config.botCount.coerceAtLeast(1))
+        val shouldSpawnLocalBots = !config.isMultiplayer || config.isRoomHost
+        val effectiveBots = when {
+            !shouldSpawnLocalBots -> 0
+            config.mode == GameMode.FREE_FLIGHT -> 0
+            config.mode == GameMode.BOSS_BATTLE || config.mode == GameMode.BOSS_RAID -> (config.botCount.coerceAtLeast(1))
             else -> config.botCount
         }
 
@@ -165,7 +182,7 @@ class GameEngine(
             )
         }
 
-        if (config.itemsEnabled) {
+        if (config.itemsEnabled && shouldSpawnLocalBots) {
             repeat(8) { spawnRandomItem(allowRareAndSpecial = false) }
         }
         listener?.onBattleCry(config.playerAircraft)
@@ -175,6 +192,7 @@ class GameEngine(
         dtMs: Long,
         manualInput: FlightCommand,
         remotePilots: Map<String, RemotePilotState> = emptyMap(),
+        remoteBots: Map<String, RemotePilotState> = emptyMap(),
     ) {
         if (matchEnded) return
         val clampedDtMs = dtMs.coerceIn(1L, 50L)
@@ -191,7 +209,7 @@ class GameEngine(
         }
         cameraShake = (cameraShake - dtSec * 38f).coerceAtLeast(0f)
 
-        mergeRemotePilots(remotePilots)
+        mergeRemotePilots(remotePilots, remoteBots)
 
         // Battle Royale zone contraction
         if (config.mode == GameMode.BATTLE_ROYALE) {
@@ -205,7 +223,7 @@ class GameEngine(
         val updatedPlanes = ArrayList<PlaneEntity>(planes.size)
         for (i in planes.indices) {
             var p = planes[i]
-            if (!p.isHuman && p.id.startsWith("remote_")) {
+            if (p.id.startsWith("remote_") || (config.isMultiplayer && !config.isRoomHost && !p.isLocalPlayer)) {
                 updatedPlanes.add(p)
                 continue
             }
@@ -303,8 +321,11 @@ class GameEngine(
         }
     }
 
-    private fun mergeRemotePilots(remotePilots: Map<String, RemotePilotState>) {
-        if (remotePilots.isEmpty()) return
+    private fun mergeRemotePilots(
+        remotePilots: Map<String, RemotePilotState>,
+        remoteBots: Map<String, RemotePilotState>,
+    ) {
+        if (remotePilots.isEmpty() && remoteBots.isEmpty()) return
         val existingIds = planes.associateBy { it.id }.toMutableMap()
         for ((uid, remote) in remotePilots) {
             val id = "remote_$uid"
@@ -331,10 +352,42 @@ class GameEngine(
                 score = remote.score,
                 kills = remote.kills,
                 alive = remote.alive,
+                shieldRemainingMs = if (remote.shieldActive) 500L else 0L,
+                boostRemainingMs = if (remote.boostActive) 300L else 0L,
                 divineRemainingMs = remote.divineRemainingMs,
                 evilBossRemainingMs = remote.evilBossRemainingMs,
                 transformForm = form,
             )
+        }
+        if (config.isMultiplayer && !config.isRoomHost) {
+            for ((botId, remoteBot) in remoteBots) {
+                val aId = AircraftId.entries.firstOrNull { it.name == remoteBot.aircraftId } ?: AircraftId.ROMULAN_NIGHTMARE
+                val form = TransformForm.entries.firstOrNull { it.name == remoteBot.transformForm } ?: TransformForm.NONE
+                existingIds[botId] = PlaneEntity(
+                    id = botId,
+                    callsign = remoteBot.callsign,
+                    isHuman = false,
+                    isLocalPlayer = false,
+                    team = remoteBot.team,
+                    aircraftId = aId,
+                    x = remoteBot.x,
+                    y = remoteBot.y,
+                    vx = remoteBot.vx,
+                    vy = remoteBot.vy,
+                    headingDeg = remoteBot.headingDeg,
+                    hp = remoteBot.hp,
+                    maxHp = remoteBot.maxHp,
+                    armor = remoteBot.armor,
+                    maxArmor = 100f,
+                    energy = 100f,
+                    maxEnergy = 100f,
+                    score = remoteBot.score,
+                    kills = remoteBot.kills,
+                    alive = remoteBot.alive,
+                    isBotBoss = remoteBot.isBotBoss,
+                    transformForm = form,
+                )
+            }
         }
         planes = existingIds.values.toMutableList()
     }
@@ -603,23 +656,43 @@ class GameEngine(
                     WeaponType.GATLING -> 0xFFFF80ABL
                     else -> 0xFFFFD54FL
                 }
+                val projX = p.x + sx * (p.radius + 14f)
+                val projY = p.y + sy * (p.radius + 14f)
+                val projVx = sx * weapon.projectileSpeed
+                val projVy = sy * weapon.projectileSpeed
+                val projDmg = weapon.baseDamage * dmgMult
                 projectiles.add(
                     ProjectileEntity(
                         id = nextEntityId++,
                         ownerId = p.id,
                         ownerTeam = p.team,
                         weaponType = weapon,
-                        x = p.x + sx * (p.radius + 14f),
-                        y = p.y + sy * (p.radius + 14f),
-                        vx = sx * weapon.projectileSpeed,
-                        vy = sy * weapon.projectileSpeed,
+                        x = projX,
+                        y = projY,
+                        vx = projVx,
+                        vy = projVy,
                         headingDeg = shotDeg,
-                        damage = weapon.baseDamage * dmgMult,
+                        damage = projDmg,
                         radius = if (weapon == WeaponType.PLASMA_CANNON) 11f else 7f,
                         remainingLifeMs = 1500L,
                         colorArgb = if (p.isCosmicBoss) 0xFFFF2E54L else color,
                     )
                 )
+                if (config.isMultiplayer && (p.isLocalPlayer || (config.isRoomHost && !p.isHuman))) {
+                    listener?.onWeaponFired(
+                        ownerId = p.id,
+                        weapon = weapon,
+                        x = projX,
+                        y = projY,
+                        vx = projVx,
+                        vy = projVy,
+                        headingDeg = shotDeg,
+                        damage = projDmg,
+                        targetId = null,
+                        isMissile = false,
+                        isSpecial = false,
+                    )
+                }
             }
 
             // Muzzle flash particle
@@ -652,18 +725,23 @@ class GameEngine(
             missileCd = weapon.cooldownMs
             if (!p.isDivineActive) missiles = (missiles - 1).coerceAtLeast(0)
             val target = AutoControlBrain.selectPriorityTarget(p, planes, cosmicBoss)
+            val mx = p.x + dirX * (p.radius + 18f)
+            val my = p.y + dirY * (p.radius + 18f)
+            val mvx = dirX * weapon.projectileSpeed
+            val mvy = dirY * weapon.projectileSpeed
+            val mdmg = weapon.baseDamage * dmgMult
             projectiles.add(
                 ProjectileEntity(
                     id = nextEntityId++,
                     ownerId = p.id,
                     ownerTeam = p.team,
                     weaponType = weapon,
-                    x = p.x + dirX * (p.radius + 18f),
-                    y = p.y + dirY * (p.radius + 18f),
-                    vx = dirX * weapon.projectileSpeed,
-                    vy = dirY * weapon.projectileSpeed,
+                    x = mx,
+                    y = my,
+                    vx = mvx,
+                    vy = mvy,
                     headingDeg = p.headingDeg,
-                    damage = weapon.baseDamage * dmgMult,
+                    damage = mdmg,
                     radius = 12f,
                     remainingLifeMs = 3200L,
                     targetId = target?.id,
@@ -671,6 +749,21 @@ class GameEngine(
                     splitOnExpire = weapon == WeaponType.CLUSTER_MISSILE,
                 )
             )
+            if (config.isMultiplayer && (p.isLocalPlayer || (config.isRoomHost && !p.isHuman))) {
+                listener?.onWeaponFired(
+                    ownerId = p.id,
+                    weapon = weapon,
+                    x = mx,
+                    y = my,
+                    vx = mvx,
+                    vy = mvy,
+                    headingDeg = p.headingDeg,
+                    damage = mdmg,
+                    targetId = target?.id,
+                    isMissile = true,
+                    isSpecial = false,
+                )
+            }
             if (target?.isLocalPlayer == true) {
                 listener?.onMissileIncoming()
             }
@@ -965,8 +1058,9 @@ class GameEngine(
         }
         nextHp = (nextHp - remainingDmg).coerceAtLeast(0f)
 
-        if (attackerId == "local_player" && config.isMultiplayer) {
-            listener?.onDamageDealt(target.id, rawDamage, weaponType)
+        if (config.isMultiplayer && (attackerId == "local_player" || (config.isRoomHost && (attackerId.startsWith("bot_") || attackerId.startsWith("wave_bot_"))))) {
+            val remoteTargetId = target.id.removePrefix("remote_")
+            listener?.onDamageDealt(attackerId, remoteTargetId, rawDamage, weaponType)
         }
 
         if (nextHp <= 0f) {
@@ -1238,7 +1332,178 @@ class GameEngine(
             y = Random.nextFloat() * (worldH - 480f) + 240f,
         )
         items.add(drop)
+        if (config.isMultiplayer && config.isRoomHost) {
+            listener?.onItemSpawned(drop)
+        }
         return drop
+    }
+
+    /**
+     * Applies authoritative multiplayer events pushed by the Cloud Run WebSocket server.
+     */
+    fun applyRemoteServerEvent(event: JSONObject, localUserId: String) {
+        when (event.optString("type")) {
+            "remote_fire" -> {
+                val rawOwner = event.optString("ownerId")
+                val localOwnerId = if (rawOwner == localUserId) "local_player" else if (rawOwner.startsWith("bot_") || rawOwner.startsWith("wave_bot_")) rawOwner else "remote_$rawOwner"
+                val wType = WeaponType.entries.firstOrNull { it.name == event.optString("weaponType") } ?: WeaponType.LASER
+                val x = event.optDouble("x", 0.0).toFloat()
+                val y = event.optDouble("y", 0.0).toFloat()
+                val vx = event.optDouble("vx", 0.0).toFloat()
+                val vy = event.optDouble("vy", 0.0).toFloat()
+                val heading = event.optDouble("headingDeg", 0.0).toFloat()
+                val dmg = event.optDouble("damage", wType.baseDamage.toDouble()).toFloat()
+                val rawTarget = event.optString("targetId").takeIf { it.isNotBlank() }
+                val mappedTarget = when {
+                    rawTarget == null -> null
+                    rawTarget == localUserId -> "local_player"
+                    rawTarget.startsWith("bot_") || rawTarget.startsWith("wave_bot_") -> rawTarget
+                    else -> "remote_$rawTarget"
+                }
+                projectiles.add(
+                    ProjectileEntity(
+                        id = nextEntityId++,
+                        ownerId = localOwnerId,
+                        ownerTeam = event.optInt("ownerTeam", 0),
+                        weaponType = wType,
+                        x = x,
+                        y = y,
+                        vx = vx,
+                        vy = vy,
+                        headingDeg = heading,
+                        damage = dmg,
+                        radius = if (wType.isMissile) 12f else 7f,
+                        remainingLifeMs = if (wType.isMissile) 3200L else 1500L,
+                        targetId = mappedTarget,
+                        colorArgb = if (wType.isMissile) 0xFFFF9100L else 0xFF00E5FFL,
+                        splitOnExpire = wType == WeaponType.CLUSTER_MISSILE,
+                    )
+                )
+                if (mappedTarget == "local_player" && wType.isMissile) {
+                    listener?.onMissileIncoming()
+                }
+            }
+            "damage_validated" -> {
+                val rawTarget = event.optString("targetId")
+                val targetLocalId = if (rawTarget == localUserId) "local_player" else if (rawTarget.startsWith("bot_") || rawTarget.startsWith("wave_bot_")) rawTarget else "remote_$rawTarget"
+                val idx = planes.indexOfFirst { it.id == targetLocalId }
+                if (idx >= 0) {
+                    val t = planes[idx]
+                    val nextHp = event.optDouble("targetHp", t.hp.toDouble()).toFloat()
+                    val nextArmor = event.optDouble("targetArmor", t.armor.toDouble()).toFloat()
+                    val alive = event.optBoolean("targetAlive", t.alive)
+                    if (!alive && t.alive) {
+                        particlePool.emitExplosion(t.x, t.y, scale = if (t.isCosmicBoss) 2.2f else 1.3f, crimson = t.isCosmicBoss)
+                    }
+                    planes[idx] = t.copy(
+                        hp = nextHp,
+                        armor = nextArmor,
+                        alive = alive,
+                        respawnRemainingMs = if (!alive) 2500L else 0L,
+                    )
+                }
+                val rawAtk = event.optString("attackerId")
+                if (rawAtk == localUserId) {
+                    val lIdx = planes.indexOfFirst { it.isLocalPlayer }
+                    if (lIdx >= 0) {
+                        planes[lIdx] = planes[lIdx].copy(
+                            score = event.optLong("attackerScore", planes[lIdx].score),
+                            kills = event.optInt("attackerKills", planes[lIdx].kills),
+                        )
+                    }
+                }
+            }
+            "divine_granted" -> {
+                val uid = event.optString("userId")
+                val dur = event.optLong("durationMs", DIVINE_DURATION_MS)
+                val targetId = if (uid == localUserId) "local_player" else "remote_$uid"
+                val idx = planes.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                    planes[idx] = planes[idx].copy(divineRemainingMs = dur)
+                    pushAlert("${planes[idx].callsign} ACTIVATED DIVINE POWER!")
+                    if (targetId == "local_player") listener?.onDivineActivated()
+                }
+            }
+            "evil_boss_started" -> {
+                val bossUid = event.optString("bossUserId")
+                val dur = event.optLong("durationMs", EVIL_DURATION_MS)
+                val targetId = if (bossUid == localUserId) "local_player" else "remote_$bossUid"
+                val idx = planes.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                    val p = planes[idx]
+                    planes[idx] = p.copy(
+                        evilBossRemainingMs = dur,
+                        maxHp = p.maxHp * 2.5f,
+                        hp = p.maxHp * 2.5f,
+                    )
+                    listener?.onEvilBossSpawned()
+                    pushAlert("COSMIC BOSS ${p.callsign} DETECTED!")
+                }
+            }
+            "event_cleared" -> {
+                val uid = event.optString("userId")
+                val kind = event.optString("kind")
+                val targetId = if (uid == localUserId) "local_player" else "remote_$uid"
+                val idx = planes.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                    val p = planes[idx]
+                    planes[idx] = when (kind) {
+                        "DIVINE" -> p.copy(divineRemainingMs = 0L)
+                        "EVIL", "DISCONNECT" -> p.copy(evilBossRemainingMs = 0L)
+                        else -> p
+                    }
+                }
+            }
+            "item_spawned" -> {
+                val id = event.optLong("itemId", 0L)
+                val iType = ItemType.entries.firstOrNull { it.name == event.optString("itemType") }
+                if (id > 0L && iType != null && items.none { it.id == id }) {
+                    items.add(
+                        ItemDropEntity(
+                            id = id,
+                            type = iType,
+                            x = event.optDouble("x", worldW * 0.5).toFloat(),
+                            y = event.optDouble("y", worldH * 0.5).toFloat(),
+                        )
+                    )
+                }
+            }
+            "item_collected" -> {
+                val id = event.optLong("itemId", 0L)
+                items.removeAll { it.id == id }
+            }
+            "player_respawned" -> {
+                val uid = event.optString("userId")
+                val targetId = if (uid == localUserId) "local_player" else "remote_$uid"
+                val idx = planes.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                    val p = planes[idx]
+                    planes[idx] = p.copy(
+                        alive = true,
+                        hp = event.optDouble("hp", p.maxHp.toDouble()).toFloat(),
+                        armor = event.optDouble("armor", p.maxArmor.toDouble()).toFloat(),
+                        respawnRemainingMs = 0L,
+                    )
+                }
+            }
+            "reconnect_restored" -> {
+                val pObj = event.optJSONObject("player")
+                if (pObj != null) {
+                    val idx = planes.indexOfFirst { it.isLocalPlayer }
+                    if (idx >= 0) {
+                        val p = planes[idx]
+                        planes[idx] = p.copy(
+                            score = pObj.optLong("score", p.score),
+                            kills = pObj.optInt("kills", p.kills),
+                            hp = pObj.optDouble("hp", p.hp.toDouble()).toFloat(),
+                            armor = pObj.optDouble("armor", p.armor.toDouble()).toFloat(),
+                            alive = pObj.optBoolean("alive", p.alive),
+                        )
+                        pushAlert("RECONNECTED • COMBAT STATE RESTORED")
+                    }
+                }
+            }
+        }
     }
 
     fun finishMatch() {

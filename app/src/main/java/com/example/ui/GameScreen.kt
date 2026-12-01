@@ -76,11 +76,15 @@ import com.example.game.model.ArenaUiSnapshot
 import com.example.game.model.AutoControlSettings
 import com.example.game.model.FlightCommand
 import com.example.game.model.GraphicsQuality
+import com.example.game.model.ItemDropEntity
 import com.example.game.model.ItemType
 import com.example.game.model.MatchSetupConfig
 import com.example.game.model.TransformForm
 import com.example.game.model.WeaponType
 import com.example.game.net.MultiplayerSocketClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentLinkedQueue
 import com.example.game.render.AircraftSpriteAtlas
 import com.example.game.render.ArenaRenderer.renderArena
 import com.example.game.render.ArenaRenderer.renderRadarMinimap
@@ -118,6 +122,8 @@ fun GameScreen(
     val wsClient = remember { MultiplayerSocketClient() }
     val wsState by wsClient.connectionState.collectAsStateWithLifecycle()
     val remotePilots by wsClient.remotePilots.collectAsStateWithLifecycle()
+    val remoteBots by wsClient.remoteBots.collectAsStateWithLifecycle()
+    val pendingServerEvents = remember { ConcurrentLinkedQueue<JSONObject>() }
 
     LaunchedEffect(config.playerAircraft) {
         voiceDirector.setAircraftProfile(config.playerAircraft)
@@ -140,8 +146,42 @@ fun GameScreen(
                 override fun onPickupItem(itemId: Long, itemType: ItemType) {
                     wsClient.sendItemPickupRequest(itemId, itemType.name, isHuman = true)
                 }
-                override fun onDamageDealt(targetId: String, damage: Float, weapon: WeaponType) {
-                    wsClient.sendHitClaim(targetId, damage, weapon.name)
+                override fun onDamageDealt(attackerId: String, targetId: String, damage: Float, weapon: WeaponType) {
+                    val mappedAtk = if (attackerId == "local_player") currentUserId else attackerId.removePrefix("remote_")
+                    val mappedTgt = if (targetId == "local_player") currentUserId else targetId.removePrefix("remote_")
+                    wsClient.sendHitClaim(mappedAtk, mappedTgt, damage, weapon.name)
+                }
+                override fun onWeaponFired(
+                    ownerId: String,
+                    weapon: WeaponType,
+                    x: Float,
+                    y: Float,
+                    vx: Float,
+                    vy: Float,
+                    headingDeg: Float,
+                    damage: Float,
+                    targetId: String?,
+                    isMissile: Boolean,
+                    isSpecial: Boolean,
+                ) {
+                    val mappedOwner = if (ownerId == "local_player") currentUserId else ownerId.removePrefix("remote_")
+                    val mappedTarget = targetId?.let { if (it == "local_player") currentUserId else it.removePrefix("remote_") }
+                    wsClient.sendWeaponFire(
+                        ownerId = mappedOwner,
+                        weaponType = weapon.name,
+                        x = x,
+                        y = y,
+                        vx = vx,
+                        vy = vy,
+                        headingDeg = headingDeg,
+                        damage = damage,
+                        targetId = mappedTarget,
+                        isMissile = isMissile,
+                        isSpecial = isSpecial,
+                    )
+                }
+                override fun onItemSpawned(item: ItemDropEntity) {
+                    wsClient.sendItemSpawn(item.id, item.type.name, item.x, item.y)
                 }
             },
         ).apply {
@@ -149,17 +189,20 @@ fun GameScreen(
         }
     }
 
-    DisposableEffect(config.isMultiplayer, config.roomCode) {
+    DisposableEffect(config.isMultiplayer, config.roomCode, engine) {
         if (config.isMultiplayer && config.roomCode.isNotBlank()) {
+            wsClient.onServerEvent = { ev -> pendingServerEvents.add(ev) }
             wsClient.connect(
                 endpoint = config.wsEndpoint.ifBlank { settings.wsEndpoint },
                 roomCode = config.roomCode,
                 userId = currentUserId,
                 callsign = callsign,
                 aircraftId = config.playerAircraft.name,
+                isHost = config.isRoomHost,
             )
         }
         onDispose {
+            wsClient.onServerEvent = null
             wsClient.disconnect()
         }
     }
@@ -226,7 +269,12 @@ fun GameScreen(
                 transformTap = false
                 rollTap = false
 
-                engine.step(dtMs, manualCmd, remotePilots)
+                while (true) {
+                    val ev = pendingServerEvents.poll() ?: break
+                    engine.applyRemoteServerEvent(ev, currentUserId)
+                }
+
+                engine.step(dtMs, manualCmd, remotePilots, remoteBots)
                 frameTick++
                 uiSnapshot = engine.snapshotUi(wsState)
 
@@ -240,14 +288,39 @@ fun GameScreen(
                             vx = local.vx,
                             vy = local.vy,
                             headingDeg = local.headingDeg,
-                            hp = local.hp,
-                            armor = local.armor,
-                            score = local.score,
-                            kills = local.kills,
-                            alive = local.alive,
-                            firing = manualCmd.firePrimary,
+                            shieldActive = local.shieldRemainingMs > 0L,
+                            boostActive = local.boostRemainingMs > 0L,
                             transformForm = local.transformForm.name,
                         )
+                    }
+                    if (config.isRoomHost) {
+                        val botsArr = JSONArray()
+                        for (b in engine.planes) {
+                            if (!b.isHuman) {
+                                botsArr.put(
+                                    JSONObject().apply {
+                                        put("id", b.id)
+                                        put("callsign", b.callsign)
+                                        put("aircraftId", b.aircraftId.name)
+                                        put("isBotBoss", b.isBotBoss)
+                                        put("x", b.x.toDouble())
+                                        put("y", b.y.toDouble())
+                                        put("vx", b.vx.toDouble())
+                                        put("vy", b.vy.toDouble())
+                                        put("headingDeg", b.headingDeg.toDouble())
+                                        put("hp", b.hp.toDouble())
+                                        put("maxHp", b.maxHp.toDouble())
+                                        put("armor", b.armor.toDouble())
+                                        put("alive", b.alive)
+                                        put("score", b.score)
+                                        put("kills", b.kills)
+                                        put("team", b.team)
+                                        put("transformForm", b.transformForm.name)
+                                    }
+                                )
+                            }
+                        }
+                        wsClient.sendBotSnapshot(botsArr)
                     }
                 }
 
@@ -349,6 +422,13 @@ fun GameScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White,
                             )
+                            if (config.isMultiplayer) {
+                                Text(
+                                    "WS:${uiSnapshot.wsConnectionState}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (uiSnapshot.wsConnectionState == "CONNECTED") EmeraldShield else SolarGold,
+                                )
+                            }
                         }
                     }
 

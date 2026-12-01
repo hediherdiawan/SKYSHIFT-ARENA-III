@@ -443,7 +443,8 @@ fun SettingsScreen(
         OutlinedTextField(
             value = settings.wsEndpoint,
             onValueChange = { onUpdateSettings(settings.copy(wsEndpoint = it)) },
-            label = { Text("Multiplayer WebSocket Endpoint") },
+            label = { Text("Advanced: Custom WebSocket Override (Auto-synced from Cloud Run)") },
+            placeholder = { Text("Auto-configured via BuildConfig / Firestore app_config") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )

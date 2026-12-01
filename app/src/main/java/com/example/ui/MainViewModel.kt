@@ -3,6 +3,7 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.firebase.LeaderboardEntry
 import com.example.data.firebase.MatchRecord
 import com.example.data.firebase.MultiplayerRoom
@@ -55,7 +56,9 @@ data class GameSettingsState(
     val sfxVolume: Float = 0.80f,
     val musicVolume: Float = 0.45f,
     val graphicsQuality: GraphicsQuality = GraphicsQuality.HIGH,
-    val wsEndpoint: String = "ws://10.0.2.2:8080/ws",
+    val wsEndpoint: String = BuildConfig.SKYSHIFT_WS_URL.trim()
+        .takeIf { it.startsWith("wss://") || it.startsWith("ws://") }
+        .orEmpty(),
     val defaultAutoControls: AutoControlSettings = AutoControlSettings(),
 )
 
@@ -143,6 +146,14 @@ class MainViewModel(
         viewModelScope.launch {
             repository.ensureUserInitialized(defaultCallsign)
                 .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+        viewModelScope.launch {
+            val resolved = repository.fetchMultiplayerEndpoint()
+            if (resolved.isNotBlank() && _settings.value.wsEndpoint.isBlank()) {
+                _settings.value = _settings.value.copy(wsEndpoint = resolved)
+            } else if (resolved.startsWith("wss://") && _settings.value.wsEndpoint != resolved) {
+                _settings.value = _settings.value.copy(wsEndpoint = resolved)
+            }
         }
         audioEngine.startMusic(MusicTrack.MENU)
     }
@@ -279,6 +290,9 @@ class MainViewModel(
         wsEndpoint: String,
     ) {
         viewModelScope.launch {
+            val resolvedWs = wsEndpoint.trim()
+                .ifBlank { _settings.value.wsEndpoint.trim() }
+                .ifBlank { repository.fetchMultiplayerEndpoint().trim() }
             repository.createRoom(
                 hostCallsign = profile.callsign,
                 arenaId = arena.name,
@@ -291,10 +305,14 @@ class MainViewModel(
                 botDifficulty = botDifficulty.name,
                 itemsEnabled = itemsEnabled,
                 continuousPlay = continuousPlay || mode == GameMode.CONTINUOUS_PLAY,
-                wsEndpoint = wsEndpoint,
+                wsEndpoint = resolvedWs,
             ).onSuccess { room ->
                 _activeRoom.value = room
-                _statusMessage.value = "Room ${room.roomCode} created!"
+                _statusMessage.value = if (resolvedWs.isBlank()) {
+                    "Room ${room.roomCode} created, but Cloud Run WSS endpoint is not deployed yet."
+                } else {
+                    "Room ${room.roomCode} created! Cloud Run WSS ready."
+                }
             }.onFailure {
                 _statusMessage.value = it.localizedMessage
             }
@@ -344,6 +362,7 @@ class MainViewModel(
             continuousPlay = room.continuousPlay,
             continuousConfig = continuousConfig,
             isMultiplayer = true,
+            isRoomHost = (room.hostUserId == currentUserId),
             roomCode = room.roomCode,
             wsEndpoint = room.wsEndpoint.ifBlank { _settings.value.wsEndpoint },
         )

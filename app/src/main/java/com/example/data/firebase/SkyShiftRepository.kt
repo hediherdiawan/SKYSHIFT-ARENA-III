@@ -1,6 +1,7 @@
 package com.example.data.firebase
 
 import android.content.Context
+import com.example.BuildConfig
 import com.example.R
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -633,6 +634,29 @@ class SkyShiftRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
+        }
+    }
+
+    suspend fun fetchMultiplayerEndpoint(): String {
+        val rawBuildDefault = BuildConfig.SKYSHIFT_WS_URL.trim()
+        val buildDefault = if (rawBuildDefault.startsWith("wss://") || rawBuildDefault.startsWith("ws://")) {
+            rawBuildDefault
+        } else {
+            ""
+        }
+        return try {
+            requireUserId()
+            val snap = db.collection("app_config").document("multiplayer").get().await()
+            val remoteUrl = snap.getString("wsEndpoint")?.trim().orEmpty()
+            if (remoteUrl.startsWith("wss://") || remoteUrl.startsWith("ws://")) {
+                remoteUrl
+            } else {
+                buildDefault
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            buildDefault
         }
     }
 

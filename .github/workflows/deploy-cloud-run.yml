@@ -1,0 +1,48 @@
+name: Deploy SkyShift Arena III WebSocket Server
+
+on:
+  push:
+    branches: ["main"]
+    paths: ["backend/**"]
+  workflow_dispatch:
+
+jobs:
+  deploy-cloud-run:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run Backend & WebSocket Integration Tests
+        working-directory: backend
+        run: node --test server.test.js
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy to Google Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloud-run@v2
+        with:
+          service: skyshift-arena-ws
+          region: asia-southeast2
+          source: ./backend
+          flags: >-
+            --allow-unauthenticated
+            --session-affinity
+            --timeout=3600
+            --set-env-vars=NODE_ENV=production,FIREBASE_PROJECT_ID=gen-lang-client-0865435377
+
+      - name: Show Public WSS URL
+        run: |
+          WSS_URL="${{ steps.deploy.outputs.url }}"
+          echo "SKYSHIFT_WS_URL=${WSS_URL/https:\/\//wss:\/\/}/ws"

@@ -124,6 +124,14 @@
         "respawnEnabled", "botCount", "botDifficulty", "itemsEnabled",
         "continuousPlay", "wsEndpoint", "memberUids", "createdAt", "updatedAt"
       ]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Server-managed public configuration such as the deployed Cloud Run WebSocket URL.",
+      "type": "object",
+      "properties": {
+        "wsEndpoint": { "type": "string", "description": "Public wss:// Cloud Run multiplayer endpoint." }
+      }
     }
   },
   "firestore": {
@@ -146,6 +154,10 @@
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/MultiplayerRoom" },
       "description": "Multiplayer room metadata and lobby discovery."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Read-only client configuration for automatic multiplayer server discovery."
     }
   }
 }

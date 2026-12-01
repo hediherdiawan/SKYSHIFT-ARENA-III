@@ -175,6 +175,7 @@ data class MatchSetupConfig(
     val continuousPlay: Boolean = false,
     val continuousConfig: ContinuousPlayConfig = ContinuousPlayConfig(),
     val isMultiplayer: Boolean = false,
+    val isRoomHost: Boolean = true,
     val roomCode: String = "",
     val wsEndpoint: String = "",
 )

@@ -297,5 +297,11 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(roomId) && existing().hostUserId == request.auth.uid;
     }
+
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
   }
 }
