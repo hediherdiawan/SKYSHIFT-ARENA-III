@@ -141,6 +141,12 @@ class VoiceDirector(context: Context) {
         speak(VoiceCue("cry_id_${aircraftId.name}", spec.idTagline, "id-ID", 5), cooldownMs = 10000L)
     }
 
+    fun announcePlayerDeathDefiance(deathCount: Int): String? {
+        val phrase = pickDeathDefiancePhrase(deathCount) ?: return null
+        speak(VoiceCue("death_defiance_id", phrase, "id-ID", 10), cooldownMs = 800L)
+        return phrase
+    }
+
     fun release() {
         try {
             enTts?.stop()
@@ -148,6 +154,19 @@ class VoiceDirector(context: Context) {
             idTts?.stop()
             idTts?.shutdown()
         } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        val DEATH_DEFIANCE_PHRASES = listOf("SAYA AKAN LAWAN", "Nyawiiiiiiiiiiit")
+
+        fun pickDeathDefiancePhrase(
+            deathCount: Int,
+            random: kotlin.random.Random = kotlin.random.Random,
+        ): String? {
+            if (deathCount < 2) return null
+            // Trigger reliably after multiple deaths (2+), choosing randomly between the 2 Indonesian lines
+            return DEATH_DEFIANCE_PHRASES[random.nextInt(DEATH_DEFIANCE_PHRASES.size)]
         }
     }
 }

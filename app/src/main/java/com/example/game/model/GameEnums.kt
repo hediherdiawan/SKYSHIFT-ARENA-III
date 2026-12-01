@@ -50,6 +50,7 @@ enum class WeaponType(
     ORBITAL_STRIKE("Orbital Strike", 110f, 4200L, 0f, isSpecial = true),
     BLACK_HOLE("Black Hole", 65f, 4800L, 420f, isSpecial = true),
     LIGHTNING("Lightning Arc", 70f, 2200L, 0f, isSpecial = true),
+    NAMPAN_MBG_CANNON("Nampan MBG Super", 88f, 75L, 1480f),
 }
 
 enum class ItemCategory { REGULAR, RARE, ANOMALY, DIVINE, EVIL }
@@ -90,6 +91,7 @@ enum class ItemType(
     TRANSFORM_MINI("Mini Mode", ItemCategory.ANOMALY),
     TRANSFORM_RUBBER("Rubber Plane", ItemCategory.ANOMALY),
     TRANSFORM_CHAOS("Chaos Mode", ItemCategory.ANOMALY),
+    NAMPAN_MBG("Nampan MBG", ItemCategory.ANOMALY),
 
     // Legendary Human-Only Drops (2)
     DIVINE_DROP("DIVINE DROP", ItemCategory.DIVINE),

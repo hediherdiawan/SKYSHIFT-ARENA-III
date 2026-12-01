@@ -7,6 +7,7 @@ const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "gen-lang-client-
 const ALLOW_TEST_AUTH = process.env.ALLOW_TEST_AUTH === "true" && process.env.NODE_ENV !== "production";
 const DIVINE_DURATION_MS = 3000;
 const EVIL_DURATION_MS = 3000;
+const NAMPAN_MBG_DURATION_MS = 2000;
 const RESPAWN_DELAY_MS = 2500;
 const MAX_SAFE_SCORE = Number.MAX_SAFE_INTEGER;
 const MAX_FRAME_BYTES = 65536;
@@ -160,7 +161,8 @@ function getOrCreateRoom(roomCode) {
       hostUserId: null,
       modeId: "DEATHMATCH",
       teamBased: false,
-      teamAssignments: new Map(), // uid -> server-assigned team (0..4)
+      maxPlayers: 8,
+      teamAssignments: new Map(), // uid -> server-assigned or player-selected team (0..4)
       players: new Map(), // verified human uid -> PlayerState (isHuman: true)
       bots: new Map(), // botId -> BotState (isHuman: false)
       activeEvilBossId: null,
@@ -174,6 +176,14 @@ function getOrCreateRoom(roomCode) {
   return room;
 }
 
+function evictRandomBotFromRoom(room) {
+  if (!room || room.bots.size === 0) return null;
+  const botIds = Array.from(room.bots.keys());
+  const randomBotId = botIds[Math.floor(Math.random() * botIds.length)];
+  room.bots.delete(randomBotId);
+  return randomBotId;
+}
+
 function resolvePlayerTeam(room, uid, msg = {}, existing = null) {
   if (room.teamAssignments && room.teamAssignments.has(uid)) {
     return { team: room.teamAssignments.get(uid), source: "SERVER" };
@@ -182,6 +192,17 @@ function resolvePlayerTeam(room, uid, msg = {}, existing = null) {
     const t = finiteNum(msg.serverTeam, 0, 0, 4);
     if (room.teamAssignments) room.teamAssignments.set(uid, t);
     return { team: t, source: "SERVER" };
+  }
+  const explicitTeam =
+    msg.preferredTeam !== undefined && msg.preferredTeam !== null && Number.isInteger(Number(msg.preferredTeam))
+      ? Number(msg.preferredTeam)
+      : msg.team !== undefined && msg.team !== null && Number.isInteger(Number(msg.team))
+        ? Number(msg.team)
+        : null;
+  if (explicitTeam !== null && explicitTeam >= 0) {
+    const t = finiteNum(explicitTeam, 0, 0, 4);
+    if (room.teamAssignments) room.teamAssignments.set(uid, t);
+    return { team: t, source: "PLAYER" };
   }
   if (existing && Number.isInteger(existing.team)) {
     return { team: existing.team, source: "SERVER" };
@@ -198,9 +219,6 @@ function resolvePlayerTeam(room, uid, msg = {}, existing = null) {
     }
     const balancedTeam = team1Count <= team2Count ? 1 : 2;
     return { team: balancedTeam, source: "SERVER" };
-  }
-  if (msg.team !== undefined && msg.team !== null && Number.isInteger(Number(msg.team)) && Number(msg.team) >= 0) {
-    return { team: finiteNum(msg.team, 0, 0, 4), source: "CLIENT" };
   }
   return { team: 0, source: "DEFAULT" };
 }
@@ -224,9 +242,21 @@ function validatePickupRequest(room, msg, now = Date.now(), authenticatedUserId 
   }
 
   if (targetIsBotId) {
-    // Bots can still collect regular items if simulated, never Divine/Evil
+    // Bots can collect regular items & Nampan MBG (turns into Badak Target for 2s), never Divine/Evil
     const bot = room.bots.get(requestedId);
     if (!bot) return { allowed: false, reason: "UNKNOWN_BOT" };
+    if (itemType === "NAMPAN_MBG") {
+      bot.badakExpiresAt = now + NAMPAN_MBG_DURATION_MS;
+      return {
+        allowed: true,
+        event: {
+          type: "nampan_mbg_activated",
+          userId: bot.userId,
+          isHuman: false,
+          durationMs: NAMPAN_MBG_DURATION_MS,
+        },
+      };
+    }
     return { allowed: true, event: null };
   }
 
@@ -248,6 +278,19 @@ function validatePickupRequest(room, msg, now = Date.now(), authenticatedUserId 
       const oldest = room.collectedItemIds.values().next().value;
       room.collectedItemIds.delete(oldest);
     }
+  }
+
+  if (itemType === "NAMPAN_MBG") {
+    player.nampanExpiresAt = now + NAMPAN_MBG_DURATION_MS;
+    return {
+      allowed: true,
+      event: {
+        type: "nampan_mbg_activated",
+        userId: player.userId,
+        isHuman: true,
+        durationMs: NAMPAN_MBG_DURATION_MS,
+      },
+    };
   }
 
   if (itemType === "DIVINE_DROP") {
@@ -535,6 +578,7 @@ function buildSnapshotPayload(room, now = Date.now()) {
     alive: p.alive,
     shieldActive: Boolean(p.shieldActive),
     boostActive: Boolean(p.boostActive),
+    nampanSuperShotRemainingMs: Math.max(0, (p.nampanExpiresAt || 0) - now),
     divineRemainingMs: Math.max(0, p.divineExpiresAt - now),
     evilBossRemainingMs: Math.max(0, p.evilBossExpiresAt - now),
     transformForm: p.transformForm,
@@ -558,6 +602,7 @@ function buildSnapshotPayload(room, now = Date.now()) {
     score: b.score || 0,
     kills: b.kills || 0,
     alive: b.alive,
+    badakTransformRemainingMs: Math.max(0, (b.badakExpiresAt || 0) - now),
     transformForm: b.transformForm || "NONE",
     team: b.team || 0,
   }));
@@ -668,10 +713,22 @@ function createServer() {
 
         const room = getOrCreateRoom(roomCode);
         const uid = verification.uid;
-        if (!room.players.has(uid) && room.players.size >= MAX_PLAYERS_PER_ROOM) {
-          socket.write(encodeWsTextFrame(JSON.stringify({ type: "join_rejected", reason: "ROOM_FULL" })));
-          socket.end();
-          return;
+        if (msg.maxPlayers !== undefined && (!room.hostUserId || room.hostUserId === uid || msg.isHost === true)) {
+          room.maxPlayers = finiteNum(msg.maxPlayers, room.maxPlayers || 8, 2, MAX_PLAYERS_PER_ROOM);
+        }
+
+        // Allow human players to join anytime! If room slots are full and BOTs exist, randomly evict a BOT.
+        let evictedBotId = null;
+        if (!room.players.has(uid)) {
+          const roomCap = room.maxPlayers || MAX_PLAYERS_PER_ROOM;
+          while (room.players.size + room.bots.size >= roomCap && room.bots.size > 0) {
+            evictedBotId = evictRandomBotFromRoom(room);
+          }
+          if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
+            socket.write(encodeWsTextFrame(JSON.stringify({ type: "join_rejected", reason: "ROOM_FULL" })));
+            socket.end();
+            return;
+          }
         }
 
         currentRoom = room;
@@ -719,6 +776,7 @@ function createServer() {
           alive: existing ? existing.alive : true,
           shieldActive: false,
           boostActive: false,
+          nampanExpiresAt: existing ? existing.nampanExpiresAt || 0 : 0,
           divineExpiresAt: existing ? existing.divineExpiresAt : 0,
           evilBossExpiresAt: existing ? existing.evilBossExpiresAt : 0,
           savedPreBossHp: existing ? existing.savedPreBossHp : baseHp,
@@ -731,6 +789,10 @@ function createServer() {
         };
         room.players.set(uid, playerState);
 
+        if (evictedBotId) {
+          broadcast(room, { type: "bot_evicted", botId: evictedBotId, joinedUserId: uid });
+        }
+
         socket.write(
           encodeWsTextFrame(
             JSON.stringify({
@@ -741,6 +803,7 @@ function createServer() {
               isHost: room.hostUserId === uid,
               assignedTeam: playerState.team,
               teamSource: resolvedTeam.source,
+              evictedBotId,
               player: {
                 userId: playerState.userId,
                 score: playerState.score,
@@ -838,6 +901,20 @@ function createServer() {
           });
         }
         currentRoom.bots = nextBots;
+      } else if (type === "select_team") {
+        // Any authenticated player can choose or switch their own team anytime
+        const nextTeam = finiteNum(msg.team, 0, 0, 4);
+        currentRoom.teamAssignments.set(currentUserId, nextTeam);
+        const selfPlayer = currentRoom.players.get(currentUserId);
+        if (selfPlayer) {
+          selfPlayer.team = nextTeam;
+        }
+        broadcast(currentRoom, {
+          type: "team_assigned",
+          userId: currentUserId,
+          team: nextTeam,
+          teamSource: "PLAYER",
+        });
       } else if (type === "assign_team") {
         // Host / server team assignment override
         if (currentRoom.hostUserId !== currentUserId) return;
@@ -968,6 +1045,7 @@ if (require.main === module) {
 
 module.exports = {
   getOrCreateRoom,
+  evictRandomBotFromRoom,
   resolvePlayerTeam,
   validatePickupRequest,
   validateDamageClaim,
@@ -979,5 +1057,6 @@ module.exports = {
   decodeWsFrames,
   DIVINE_DURATION_MS,
   EVIL_DURATION_MS,
+  NAMPAN_MBG_DURATION_MS,
   MAX_BOTS_PER_ROOM,
 };

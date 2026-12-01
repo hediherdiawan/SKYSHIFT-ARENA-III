@@ -23,6 +23,7 @@ import com.example.game.model.GameMode
 import com.example.game.model.GraphicsQuality
 import com.example.game.model.ItemCategory
 import com.example.game.model.ItemDropEntity
+import com.example.game.model.ItemType
 import com.example.game.model.PlaneEntity
 import com.example.game.model.TransformForm
 import com.example.game.model.WeaponType
@@ -169,10 +170,10 @@ object ArenaRenderer {
                 }
             }
 
-            // Layer 7: Item Drops (Regular, Rare, Anomaly, DIVINE, EVIL)
+            // Layer 7: Item Drops (Regular, Rare, Anomaly, NAMPAN_MBG Magnetic, DIVINE, EVIL)
             for (item in engine.items) {
-                if (!isVisible(item.x, item.y, 60f, camLeft, camTop, viewW, viewH)) continue
-                drawItemDrop(item, animTimeSec)
+                if (!isVisible(item.x, item.y, 70f, camLeft, camTop, viewW, viewH)) continue
+                drawItemDrop(item, atlas, animTimeSec)
             }
 
             // Layer 8: Shockwaves & Pooled Particles
@@ -231,7 +232,24 @@ object ArenaRenderer {
                         blendMode = BlendMode.Plus,
                     )
                 }
-                if (proj.weaponType == WeaponType.LASER || proj.weaponType == WeaponType.MEGA_LASER) {
+                if (proj.weaponType == WeaponType.NAMPAN_MBG_CANNON) {
+                    val trayBmp = atlas.getMbgTraySprite()
+                    val traySize = 42
+                    val halfTray = traySize / 2
+                    rotate(degrees = proj.headingDeg + 90f, pivot = Offset(proj.x, proj.y)) {
+                        if (trayBmp != null) {
+                            drawImage(
+                                image = trayBmp,
+                                srcOffset = IntOffset.Zero,
+                                srcSize = IntSize(trayBmp.width, trayBmp.height),
+                                dstOffset = IntOffset((proj.x - halfTray).toInt(), (proj.y - halfTray).toInt()),
+                                dstSize = IntSize(traySize, traySize),
+                            )
+                        } else {
+                            drawCircle(color = Color(0xFFFFD54F), radius = proj.radius, center = Offset(proj.x, proj.y))
+                        }
+                    }
+                } else if (proj.weaponType == WeaponType.LASER || proj.weaponType == WeaponType.MEGA_LASER) {
                     val rad = Math.toRadians(proj.headingDeg.toDouble())
                     val tailX = proj.x - cos(rad).toFloat() * 34f
                     val tailY = proj.y - sin(rad).toFloat() * 34f
@@ -358,8 +376,23 @@ object ArenaRenderer {
             )
         }
 
-        // 5. Authentic PNG Aircraft Sprite rotated cleanly to 360-degree heading
-        val bitmap = atlas.get(plane.aircraftId)
+        // 4b. Badak Target Bot Highlight Ring (when BOT picked up Nampan MBG)
+        if (plane.isBadakTarget) {
+            val pulse = 1f + sin(animTimeSec * 20f) * 0.14f
+            drawCircle(
+                color = Color(0xCCFF6D00),
+                radius = plane.radius * 1.55f * pulse,
+                center = Offset(plane.x, plane.y),
+                style = Stroke(width = 5f),
+            )
+        }
+
+        // 5. Authentic PNG Aircraft Sprite (or Badak Jet when transformed by Nampan MBG)
+        val bitmap = if (plane.isBadakTarget) {
+            atlas.getBadakSprite() ?: atlas.get(plane.aircraftId)
+        } else {
+            atlas.get(plane.aircraftId)
+        }
         val rollSquash = if (plane.barrelRollRemainingMs > 0L) {
             0.35f + 0.65f * abs(cos(plane.barrelRollRemainingMs / 45f))
         } else 1f
@@ -373,8 +406,9 @@ object ArenaRenderer {
             else -> null
         }
 
+        val rotOffset = if (plane.isBadakTarget) 0f else spec.baseRotationOffsetDeg
         withTransform({
-            rotate(degrees = plane.headingDeg + 90f + spec.baseRotationOffsetDeg, pivot = Offset(plane.x, plane.y))
+            rotate(degrees = plane.headingDeg + 90f + rotOffset, pivot = Offset(plane.x, plane.y))
             scale(scaleX = rollSquash, scaleY = 1f, pivot = Offset(plane.x, plane.y))
         }) {
             if (bitmap != null) {
@@ -427,8 +461,47 @@ object ArenaRenderer {
         drawRect(color = hpColor, topLeft = Offset(barX, barY), size = Size(barW * hpFrac, 6f))
     }
 
-    private fun DrawScope.drawItemDrop(item: ItemDropEntity, animTimeSec: Float) {
+    private fun DrawScope.drawItemDrop(
+        item: ItemDropEntity,
+        atlas: AircraftSpriteAtlas,
+        animTimeSec: Float,
+    ) {
         val pulse = 1f + sin(animTimeSec * 6f + item.pulsePhase) * 0.16f
+        if (item.type == ItemType.NAMPAN_MBG) {
+            // Magnetic Nampan MBG Drop with pulsing magnetic rings + authentic MBG tray icon
+            val magPulse = (animTimeSec * 1.8f) % 1f
+            drawCircle(
+                color = Color(0x88FFD54F).copy(alpha = 1f - magPulse),
+                radius = 24f + magPulse * 38f,
+                center = Offset(item.x, item.y),
+                style = Stroke(width = 3f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xBBFFD54F), Color(0x44FF9100), Color.Transparent),
+                    center = Offset(item.x, item.y),
+                    radius = 38f * pulse,
+                ),
+                radius = 38f * pulse,
+                center = Offset(item.x, item.y),
+            )
+            val trayBmp = atlas.getMbgTraySprite()
+            if (trayBmp != null) {
+                val sz = (46f * pulse).toInt()
+                val h = sz / 2
+                drawImage(
+                    image = trayBmp,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(trayBmp.width, trayBmp.height),
+                    dstOffset = IntOffset((item.x - h).toInt(), (item.y - h).toInt()),
+                    dstSize = IntSize(sz, sz),
+                )
+            } else {
+                drawCircle(color = Color(0xFFFFD54F), radius = 14f * pulse, center = Offset(item.x, item.y))
+            }
+            return
+        }
+
         val color = when (item.type.category) {
             ItemCategory.REGULAR -> Color(0xFF00E676)
             ItemCategory.RARE -> Color(0xFF00E5FF)

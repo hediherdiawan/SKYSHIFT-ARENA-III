@@ -170,6 +170,7 @@ data class MatchSetupConfig(
     val weaponTier: Int = 1,
     val botCount: Int = 5,
     val botDifficulty: BotDifficulty = BotDifficulty.NORMAL,
+    val maxPlayers: Int = 8,
     val durationMinutes: Int = 5,
     val respawnEnabled: Boolean = true,
     val itemsEnabled: Boolean = true,
@@ -231,6 +232,8 @@ data class PlaneEntity(
     val timeFreezeRemainingMs: Long = 0L,
     val transformForm: TransformForm = TransformForm.NONE,
     val transformRemainingMs: Long = 0L,
+    val nampanSuperShotRemainingMs: Long = 0L,
+    val badakTransformRemainingMs: Long = 0L,
     val divineRemainingMs: Long = 0L,
     val evilBossRemainingMs: Long = 0L,
     val savedPreBossHp: Float = 0f,
@@ -268,11 +271,18 @@ data class PlaneEntity(
     val isDivineActive: Boolean
         get() = divineRemainingMs > 0L
 
+    val isBadakTarget: Boolean
+        get() = badakTransformRemainingMs > 0L
+
+    val isNampanSuperActive: Boolean
+        get() = nampanSuperShotRemainingMs > 0L
+
     val radius: Float
         get() {
             val base = 32f
             return when {
                 isCosmicBoss -> base * TransformForm.COSMIC_BOSS.scaleMultiplier
+                isBadakTarget -> base * 1.25f
                 transformForm != TransformForm.NONE -> base * transformForm.scaleMultiplier
                 isBotBoss -> base * 1.75f
                 else -> base
@@ -366,7 +376,9 @@ data class ArenaUiSnapshot(
     val unlimitedTime: Boolean = false,
     val divineRemainingMs: Long = 0L,
     val evilRemainingMs: Long = 0L,
+    val nampanRemainingMs: Long = 0L,
     val activeBossName: String? = null,
+    val badakBotName: String? = null,
     val transformForm: TransformForm = TransformForm.NONE,
     val storedRareWeapon: WeaponType? = null,
     val storedAnomaly: TransformForm? = null,

@@ -64,6 +64,7 @@ object AutoControlBrain {
                 worldW = worldW,
                 worldH = worldH,
                 skill = 1.0f,
+                applyWeaveWhenSafe = true,
             )
             // Keep defensive utilities (boost/shield/barrel roll) allowed, block ALL attacking!
             return FlightCommand(
@@ -157,6 +158,15 @@ object AutoControlBrain {
         )
     }
 
+    /**
+     * Dedicated BOT AI flight & combat solver.
+     * Completely isolated from human player AutoControlSettings (autoAim/autoRoam/autoEvade/autoShoot).
+     * Behavior & precision genuinely scale with BotDifficulty:
+     * - BEGINNER: gentle patrol & slow turns, low lead, rare missiles/dodges
+     * - NORMAL: solid dogfight tracking, heals when low, basic evasion
+     * - ADVANCED: predictive lead, item collection, active obstacle & missile dodging
+     * - ELITE / NIGHTMARE: crisp intercept dogfighting, boost/roll missile dodge, tactical shields & specials
+     */
     fun resolveBotCommand(
         bot: PlaneEntity,
         difficulty: BotDifficulty,
@@ -168,24 +178,199 @@ object AutoControlBrain {
         worldH: Float,
         cosmicBoss: PlaneEntity?,
         timeSec: Float,
+        badakBot: PlaneEntity? = null,
     ): FlightCommand {
-        // Bots NEVER pick up DIVINE or EVIL drops (allowDivineOrEvil = false)
-        return computeSmartRoamCommand(
+        val target = selectPriorityTarget(bot, planes, cosmicBoss, badakBot)
+        val evade = computeEvadeVector(
             plane = bot,
             planes = planes,
             projectiles = projectiles,
-            items = items,
             obstacles = obstacles,
             worldW = worldW,
             worldH = worldH,
-            cosmicBoss = cosmicBoss,
-            allowDivineOrEvil = false,
-            skill = difficulty.reactionRate,
-            aimAssistFraction = difficulty.aimAccuracy,
-            shootIntensityFraction = difficulty.fireAggression,
-            timeSec = timeSec,
-            manualExtras = FlightCommand(),
-            evadeSkill = difficulty.evadeSkill,
+            skill = difficulty.evadeSkill,
+            applyWeaveWhenSafe = false,
+        )
+        val hasThreat = hypot(evade.first, evade.second) > 0.08f
+        val evadeWeight = when (difficulty) {
+            BotDifficulty.BEGINNER -> 0.55f
+            BotDifficulty.NORMAL -> 0.95f
+            BotDifficulty.ADVANCED -> 1.30f
+            BotDifficulty.ELITE -> 1.55f
+            BotDifficulty.NIGHTMARE -> 1.80f
+        }
+
+        var steerX = evade.first * evadeWeight
+        var steerY = evade.second * evadeWeight
+
+        // Bots NEVER take DIVINE_DROP or EVIL_DROP; item-seeking IQ scales with difficulty
+        val itemSeekRange = when (difficulty) {
+            BotDifficulty.BEGINNER -> 0f
+            BotDifficulty.NORMAL -> 420f
+            BotDifficulty.ADVANCED -> 640f
+            BotDifficulty.ELITE -> 780f
+            BotDifficulty.NIGHTMARE -> 880f
+        }
+        val desiredItem = if (itemSeekRange > 0f) {
+            items.asSequence()
+                .filter { it.type.category != ItemCategory.DIVINE && it.type.category != ItemCategory.EVIL }
+                .minByOrNull { hypot(it.x - bot.x, it.y - bot.y) }
+                ?.takeIf { hypot(it.x - bot.x, it.y - bot.y) < itemSeekRange }
+        } else null
+
+        val prioritizeItem = desiredItem != null && (
+            (bot.hp / bot.maxHp < 0.55f && desiredItem.type.name.contains("HEALTH")) ||
+                (difficulty.ordinal >= BotDifficulty.ADVANCED.ordinal && desiredItem.type == com.example.game.model.ItemType.NAMPAN_MBG) ||
+                target == null
+            )
+
+        when {
+            prioritizeItem && desiredItem != null -> {
+                val dx = desiredItem.x - bot.x
+                val dy = desiredItem.y - bot.y
+                val d = hypot(dx, dy).coerceAtLeast(1f)
+                steerX += (dx / d) * 1.15f
+                steerY += (dy / d) * 1.15f
+            }
+            target != null -> {
+                val dx = target.x - bot.x
+                val dy = target.y - bot.y
+                val d = hypot(dx, dy).coerceAtLeast(1f)
+                val nx = dx / d
+                val ny = dy / d
+                val orbitSign = if ((bot.id.hashCode() and 1) == 0) 1f else -1f
+                // Smooth continuous radial control (no sudden velocity flip jitter)
+                val idealRange = when {
+                    target.isCosmicBoss || target.isBadakTarget -> 320f
+                    difficulty == BotDifficulty.BEGINNER -> 460f
+                    difficulty == BotDifficulty.NORMAL -> 390f
+                    else -> 330f
+                }
+                val radial = ((d - idealRange) / 240f).coerceIn(-0.65f, 1.0f)
+                val strafe = when (difficulty) {
+                    BotDifficulty.BEGINNER -> 0.18f
+                    BotDifficulty.NORMAL -> 0.35f
+                    else -> 0.55f
+                }
+                steerX += nx * radial + (-ny * orbitSign) * strafe
+                steerY += ny * radial + (nx * orbitSign) * strafe
+            }
+            else -> {
+                val dx = bot.roamTargetX - bot.x
+                val dy = bot.roamTargetY - bot.y
+                val d = hypot(dx, dy).coerceAtLeast(1f)
+                steerX += dx / d
+                steerY += dy / d
+            }
+        }
+
+        // Smooth obstacle avoidance (ahead-aware)
+        for (obs in obstacles) {
+            val dx = bot.x - obs.x
+            val dy = bot.y - obs.y
+            val dist = hypot(dx, dy).coerceAtLeast(1f)
+            val safeR = obs.radius + bot.radius + 110f
+            if (dist < safeR) {
+                val push = ((safeR - dist) / safeR) * 2.4f
+                steerX += (dx / dist) * push
+                steerY += (dy / dist) * push
+            }
+        }
+
+        // Soft arena border steering
+        val margin = 240f
+        if (bot.x < margin) steerX += ((margin - bot.x) / margin) * 2.2f
+        if (bot.x > worldW - margin) steerX -= ((bot.x - (worldW - margin)) / margin) * 2.2f
+        if (bot.y < margin) steerY += ((margin - bot.y) / margin) * 2.2f
+        if (bot.y > worldH - margin) steerY -= ((bot.y - (worldH - margin)) / margin) * 2.2f
+
+        val curRad = Math.toRadians(bot.headingDeg.toDouble())
+        val curDirX = cos(curRad).toFloat()
+        val curDirY = sin(curRad).toFloat()
+
+        val rawLen = hypot(steerX, steerY).coerceAtLeast(0.001f)
+        val rawMoveX = steerX / rawLen
+        val rawMoveY = steerY / rawLen
+
+        // Blend steering with current heading inversely to difficulty reactionRate for smooth natural flight curves
+        val responsiveness = (0.35f + difficulty.reactionRate * 0.65f).coerceIn(0.35f, 1f)
+        val blendedMoveX = curDirX * (1f - responsiveness) + rawMoveX * responsiveness
+        val blendedMoveY = curDirY * (1f - responsiveness) + rawMoveY * responsiveness
+        val blendedLen = hypot(blendedMoveX, blendedMoveY).coerceAtLeast(0.001f)
+        val speedCap = when (difficulty) {
+            BotDifficulty.BEGINNER -> 0.72f
+            BotDifficulty.NORMAL -> 0.85f
+            BotDifficulty.ADVANCED -> 0.94f
+            BotDifficulty.ELITE, BotDifficulty.NIGHTMARE -> 1.0f
+        }
+        val finalMoveX = ((blendedMoveX / blendedLen) * speedCap).coerceIn(-1f, 1f)
+        val finalMoveY = ((blendedMoveY / blendedLen) * speedCap).coerceIn(-1f, 1f)
+
+        var aimX = finalMoveX
+        var aimY = finalMoveY
+        var shouldFire = false
+        var shouldMissile = false
+        var shouldSpecial = false
+
+        if (target != null) {
+            val leadFraction = when (difficulty) {
+                BotDifficulty.BEGINNER -> 0.20f
+                BotDifficulty.NORMAL -> 0.50f
+                BotDifficulty.ADVANCED -> 0.78f
+                BotDifficulty.ELITE -> 0.92f
+                BotDifficulty.NIGHTMARE -> 1.00f
+            }
+            val directDx = target.x - bot.x
+            val directDy = target.y - bot.y
+            val directLen = hypot(directDx, directDy).coerceAtLeast(1f)
+            val lead = leadVectorToTarget(bot, target, 1200f)
+            val ix = (directDx / directLen) * (1f - leadFraction) + lead.first * leadFraction
+            val iy = (directDy / directLen) * (1f - leadFraction) + lead.second * leadFraction
+
+            // Difficulty-scaled subtle aim dispersion (Beginner sprays wide, Nightmare is razor sharp)
+            val errorSpread = (1f - difficulty.aimAccuracy) * 0.22f
+            val seedPhase = timeSec * 2.1f + (bot.id.hashCode() % 13)
+            val ax = ix + sin(seedPhase) * errorSpread
+            val ay = iy + cos(seedPhase * 1.17f) * errorSpread
+            val aLen = hypot(ax, ay).coerceAtLeast(0.001f)
+            aimX = ax / aLen
+            aimY = ay / aLen
+
+            val dist = hypot(directDx, directDy)
+            val facingDot = curDirX * aimX + curDirY * aimY
+            val maxEngRange = when (difficulty) {
+                BotDifficulty.BEGINNER -> 740f
+                BotDifficulty.NORMAL -> 860f
+                else -> 1020f
+            }
+            val alignThreshold = if (difficulty == BotDifficulty.BEGINNER) 0.78f else 0.64f
+            if (dist < maxEngRange && facingDot > alignThreshold) {
+                val burstCycle = (timeSec * 4.5f + abs(bot.id.hashCode() % 9) * 0.17f) % 1f
+                shouldFire = difficulty.fireAggression >= 0.95f || burstCycle <= difficulty.fireAggression
+            }
+            if (dist < 840f && bot.missiles > 0 && bot.missileCooldownMs <= 0L && difficulty.ordinal >= BotDifficulty.NORMAL.ordinal) {
+                shouldMissile = Random.nextFloat() < (0.015f + difficulty.fireAggression * 0.045f)
+            }
+            if (dist < 620f && bot.specialCooldownMs <= 0L && difficulty.ordinal >= BotDifficulty.ADVANCED.ordinal) {
+                shouldSpecial = Random.nextFloat() < (0.01f + difficulty.fireAggression * 0.02f)
+            }
+        }
+
+        val useDefensiveUtility = difficulty.ordinal >= BotDifficulty.ADVANCED.ordinal
+        return FlightCommand(
+            moveX = finalMoveX,
+            moveY = finalMoveY,
+            aimX = aimX,
+            aimY = aimY,
+            hasAimInput = true,
+            firePrimary = shouldFire,
+            fireMissile = shouldMissile,
+            triggerBoost = (hasThreat && evade.third && difficulty.ordinal >= BotDifficulty.ELITE.ordinal) ||
+                (target != null && hypot(target.x - bot.x, target.y - bot.y) > 950f && difficulty.ordinal >= BotDifficulty.ADVANCED.ordinal),
+            triggerShield = useDefensiveUtility && bot.hp / bot.maxHp < 0.48f && bot.energy > 35f,
+            triggerSpecial = shouldSpecial,
+            triggerTransform = false,
+            triggerBarrelRoll = hasThreat && evade.third && difficulty.ordinal >= BotDifficulty.ELITE.ordinal,
         )
     }
 
@@ -199,7 +384,7 @@ object AutoControlBrain {
         cosmicBoss: PlaneEntity?,
     ): FlightCommand {
         val target = selectPriorityTarget(player, planes, cosmicBoss)
-        val evade = computeEvadeVector(player, planes, projectiles, obstacles, worldW, worldH, 1.0f)
+        val evade = computeEvadeVector(player, planes, projectiles, obstacles, worldW, worldH, 1.0f, applyWeaveWhenSafe = false)
         val hasThreat = hypot(evade.first, evade.second) > 0.25f
 
         var moveX = evade.first
@@ -258,7 +443,16 @@ object AutoControlBrain {
         manualExtras: FlightCommand,
         evadeSkill: Float = skill,
     ): FlightCommand {
-        val evade = computeEvadeVector(plane, planes, projectiles, obstacles, worldW, worldH, evadeSkill)
+        val evade = computeEvadeVector(
+            plane = plane,
+            planes = planes,
+            projectiles = projectiles,
+            obstacles = obstacles,
+            worldW = worldW,
+            worldH = worldH,
+            skill = evadeSkill,
+            applyWeaveWhenSafe = false,
+        )
         val target = selectPriorityTarget(plane, planes, cosmicBoss)
 
         // Regular item seeking when safe (bots ignore DIVINE_DROP and EVIL_DROP)
@@ -286,18 +480,12 @@ object AutoControlBrain {
                 val d = hypot(dx, dy).coerceAtLeast(1f)
                 val nx = dx / d
                 val ny = dy / d
-                // Orbit / strafe intelligently at optimal engagement distance
                 val orbitSign = if ((plane.id.hashCode() and 1) == 0) 1f else -1f
-                val radial = when {
-                    d > 540f -> 0.95f
-                    d < 230f -> -0.65f
-                    else -> 0.15f
-                }
+                val radial = ((d - 340f) / 240f).coerceIn(-0.65f, 1.0f)
                 steerX += nx * radial + (-ny * orbitSign) * 0.55f
                 steerY += ny * radial + (nx * orbitSign) * 0.55f
             }
             else -> {
-                // Intelligent waypoint patrol around arena sectors
                 val dx = plane.roamTargetX - plane.x
                 val dy = plane.roamTargetY - plane.y
                 val d = hypot(dx, dy).coerceAtLeast(1f)
@@ -338,9 +526,9 @@ object AutoControlBrain {
 
         if (target != null) {
             val lead = leadVectorToTarget(plane, target, 1180f)
-            val jitter = (1f - aimAssistFraction) * 0.18f
-            val jx = lead.first + sin(timeSec * 3.7f + plane.id.hashCode()) * jitter
-            val jy = lead.second + cos(timeSec * 4.1f + plane.id.hashCode()) * jitter
+            val jitter = (1f - aimAssistFraction) * 0.14f
+            val jx = lead.first + sin(timeSec * 3.1f + plane.id.hashCode()) * jitter
+            val jy = lead.second + cos(timeSec * 3.5f + plane.id.hashCode()) * jitter
             val jLen = hypot(jx, jy).coerceAtLeast(0.001f)
             aimX = jx / jLen
             aimY = jy / jLen
@@ -387,6 +575,7 @@ object AutoControlBrain {
         worldW: Float,
         worldH: Float,
         skill: Float,
+        applyWeaveWhenSafe: Boolean = true,
     ): Triple<Float, Float, Boolean> {
         var ax = 0f
         var ay = 0f
@@ -408,7 +597,6 @@ object AutoControlBrain {
             val pny = proj.vy / pSpd
             val approach = (dx * pnx + dy * pny) / dist.coerceAtLeast(1f)
             if (approach > 0.35f) {
-                // Perpendicular dodge vector
                 val perpX = -pny
                 val perpY = pnx
                 val side = if (dx * perpX + dy * perpY >= 0f) 1f else -1f
@@ -454,12 +642,15 @@ object AutoControlBrain {
         if (plane.y < pad) ay += 1.6f
         if (plane.y > worldH - pad) ay -= 1.6f
 
-        // If no immediate threat but Auto Evade is active, fly smart evasive figure-eight weave
         val len = hypot(ax, ay)
         if (len < 0.05f) {
-            val angle = atan2(worldH * 0.5f - plane.y, worldW * 0.5f - plane.x) + 0.85f
-            ax = cos(angle)
-            ay = sin(angle)
+            if (applyWeaveWhenSafe) {
+                val angle = atan2(worldH * 0.5f - plane.y, worldW * 0.5f - plane.x) + 0.85f
+                ax = cos(angle)
+                ay = sin(angle)
+            } else {
+                return Triple(0f, 0f, false)
+            }
         } else {
             ax /= len
             ay /= len
@@ -471,10 +662,15 @@ object AutoControlBrain {
         self: PlaneEntity,
         planes: List<PlaneEntity>,
         cosmicBoss: PlaneEntity?,
+        badakBot: PlaneEntity? = null,
     ): PlaneEntity? {
         // EVIL DROP RULE: During Cosmic Boss event, ALL other human players AND ALL bots MUST target the Boss!
         if (cosmicBoss != null && cosmicBoss.alive && cosmicBoss.id != self.id) {
             return cosmicBoss
+        }
+        // NAMPAN MBG BOT RULE: When a BOT picks up Nampan MBG, it turns into Badak Jet and ALL other BOTs target it!
+        if (!self.isHuman && badakBot != null && badakBot.alive && badakBot.id != self.id) {
+            return badakBot
         }
         return planes
             .asSequence()

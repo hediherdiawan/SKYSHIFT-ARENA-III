@@ -22,6 +22,7 @@ import com.example.game.model.ContinuousPlayConfig
 import com.example.game.model.GameMode
 import com.example.game.model.GraphicsQuality
 import com.example.game.model.MatchSetupConfig
+import com.example.game.net.LanWebSocketServer
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,6 +85,10 @@ class MainViewModel(
 
     private val _activeRoom = MutableStateFlow<MultiplayerRoom?>(null)
     val activeRoom: StateFlow<MultiplayerRoom?> = _activeRoom.asStateFlow()
+
+    private var lanServer: LanWebSocketServer? = null
+    private val _lanHostUrl = MutableStateFlow("")
+    val lanHostUrl: StateFlow<String> = _lanHostUrl.asStateFlow()
 
     val profileState: StateFlow<UiState<UserProfile?>> = repository.observeProfile(currentUserId)
         .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
@@ -159,6 +164,9 @@ class MainViewModel(
     }
 
     fun navigateTo(screen: AppScreen) {
+        if (_currentScreen.value == AppScreen.IN_GAME && screen != AppScreen.IN_GAME) {
+            stopLanHost()
+        }
         _currentScreen.value = screen
         if (screen == AppScreen.IN_GAME) {
             audioEngine.startMusic(MusicTrack.BATTLE)
@@ -210,6 +218,7 @@ class MainViewModel(
         itemsEnabled: Boolean,
         continuousPlay: Boolean,
         continuousConfig: ContinuousPlayConfig,
+        preferredTeam: Int? = null,
     ) {
         val aircraft = AircraftCatalog.byName(profile?.selectedAircraftId ?: "GUNDAM_STRIKER").id
         _matchConfig.value = MatchSetupConfig(
@@ -227,6 +236,7 @@ class MainViewModel(
             continuousPlay = continuousPlay,
             continuousConfig = continuousConfig,
             isMultiplayer = false,
+            preferredTeam = preferredTeam,
         )
         navigateTo(AppScreen.IN_GAME)
     }
@@ -367,6 +377,7 @@ class MainViewModel(
             weaponTier = (profile?.weaponTier ?: 1L).toInt(),
             botCount = room.botCount.toInt().coerceIn(0, 20),
             botDifficulty = diff,
+            maxPlayers = room.maxPlayers.toInt().coerceIn(2, 16),
             durationMinutes = room.durationMinutes.toInt(),
             respawnEnabled = room.respawnEnabled,
             itemsEnabled = room.itemsEnabled,
@@ -379,6 +390,118 @@ class MainViewModel(
             preferredTeam = preferredTeam,
         )
         navigateTo(AppScreen.IN_GAME)
+    }
+
+    fun startAndLaunchLanHost(
+        profile: UserProfile?,
+        arena: ArenaId,
+        mode: GameMode,
+        gameLevel: Int,
+        botCount: Int,
+        difficulty: BotDifficulty,
+        maxPlayers: Int,
+        durationMin: Int,
+        respawn: Boolean,
+        itemsEnabled: Boolean,
+        continuousPlay: Boolean,
+        continuousConfig: ContinuousPlayConfig,
+        preferredTeam: Int? = null,
+    ) {
+        stopLanHost()
+        val safeMaxPlayers = maxPlayers.coerceIn(2, 16)
+        val server = LanWebSocketServer(
+            port = LanWebSocketServer.DEFAULT_LAN_PORT,
+            maxPlayers = safeMaxPlayers,
+            roomCode = "LAN01",
+            modeId = mode.name,
+            teamBased = mode.isTeamBased,
+        )
+        server.start()
+        lanServer = server
+        val lanIp = LanWebSocketServer.getLocalLanIpAddress()
+        val shareUrl = "ws://$lanIp:${server.boundPort}/ws"
+        _lanHostUrl.value = shareUrl
+        _statusMessage.value = "LAN Match aktif di $shareUrl (Pemain lain bisa masuk kapan saja!)"
+
+        val aircraft = AircraftCatalog.byName(profile?.selectedAircraftId ?: "GUNDAM_STRIKER").id
+        _matchConfig.value = MatchSetupConfig(
+            mode = mode,
+            arena = arena,
+            gameLevel = gameLevel.coerceIn(1, 10),
+            playerAircraft = aircraft,
+            selectedSkinId = profile?.selectedSkinId ?: "DEFAULT",
+            weaponTier = (profile?.weaponTier ?: 1L).toInt(),
+            botCount = botCount.coerceIn(0, 20),
+            botDifficulty = difficulty,
+            maxPlayers = safeMaxPlayers,
+            durationMinutes = durationMin,
+            respawnEnabled = respawn,
+            itemsEnabled = itemsEnabled,
+            continuousPlay = continuousPlay || mode == GameMode.CONTINUOUS_PLAY,
+            continuousConfig = continuousConfig,
+            isMultiplayer = true,
+            isRoomHost = true,
+            roomCode = "LAN01",
+            wsEndpoint = "ws://127.0.0.1:${server.boundPort}/ws",
+            preferredTeam = preferredTeam,
+        )
+        navigateTo(AppScreen.IN_GAME)
+    }
+
+    fun joinLanMatch(
+        profile: UserProfile?,
+        rawIpOrUrl: String,
+        preferredTeam: Int? = null,
+        mode: GameMode = GameMode.DEATHMATCH,
+        arena: ArenaId = ArenaId.NEON_MEGACITY,
+        gameLevel: Int = 1,
+    ) {
+        val normalizedWs = normalizeLanEndpoint(rawIpOrUrl)
+        if (normalizedWs.isBlank()) {
+            _statusMessage.value = "Masukkan IP LAN host (contoh: 192.168.1.10)"
+            return
+        }
+        val aircraft = AircraftCatalog.byName(profile?.selectedAircraftId ?: "GUNDAM_STRIKER").id
+        _matchConfig.value = MatchSetupConfig(
+            mode = mode,
+            arena = arena,
+            gameLevel = gameLevel.coerceIn(1, 10),
+            playerAircraft = aircraft,
+            selectedSkinId = profile?.selectedSkinId ?: "DEFAULT",
+            weaponTier = (profile?.weaponTier ?: 1L).toInt(),
+            botCount = 0,
+            botDifficulty = BotDifficulty.NORMAL,
+            maxPlayers = 16,
+            durationMinutes = 10,
+            respawnEnabled = true,
+            itemsEnabled = true,
+            continuousPlay = true,
+            continuousConfig = ContinuousPlayConfig(),
+            isMultiplayer = true,
+            isRoomHost = false,
+            roomCode = "LAN01",
+            wsEndpoint = normalizedWs,
+            preferredTeam = preferredTeam,
+        )
+        navigateTo(AppScreen.IN_GAME)
+    }
+
+    fun stopLanHost() {
+        lanServer?.stop()
+        lanServer = null
+        _lanHostUrl.value = ""
+    }
+
+    private fun normalizeLanEndpoint(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        val withScheme = if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) {
+            trimmed
+        } else {
+            val hostPort = if (trimmed.contains(":")) trimmed else "$trimmed:${LanWebSocketServer.DEFAULT_LAN_PORT}"
+            "ws://$hostPort/ws"
+        }
+        return if (withScheme.endsWith("/ws")) withScheme else "${withScheme.trimEnd('/')}/ws"
     }
 
     fun recordFinishedMatch(
@@ -413,6 +536,7 @@ class MainViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        stopLanHost()
         audioEngine.startMusic(MusicTrack.NONE)
     }
 

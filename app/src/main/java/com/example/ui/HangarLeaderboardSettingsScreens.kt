@@ -124,6 +124,12 @@ fun HangarScreen(
                         Button(
                             onClick = { onSelectOrUnlock(profile, id) },
                             enabled = !equipped,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ElectricCyan,
+                                contentColor = DeepOrbit,
+                                disabledContainerColor = PanelElevated,
+                                disabledContentColor = TextSecondary,
+                            ),
                             modifier = Modifier.heightIn(min = 48.dp).testTag("hangar_btn_${id.name}"),
                         ) {
                             Text(
@@ -187,6 +193,12 @@ fun InventoryScreen(
                     Button(
                         onClick = { onUpgradeWeapon(profile) },
                         enabled = profile.weaponTier < 10L && profile.coins >= profile.weaponTier * 400L,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SolarGold,
+                            contentColor = DeepOrbit,
+                            disabledContainerColor = PanelSurface,
+                            disabledContentColor = TextSecondary,
+                        ),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("upgrade_weapon_button"),
                     ) {
                         Text(if (profile.weaponTier >= 10L) "MAX" else "${profile.weaponTier * 400L} C")
@@ -208,6 +220,12 @@ fun InventoryScreen(
                         Button(
                             onClick = { onSkinAction(profile, skinId, cost) },
                             enabled = !active,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ElectricCyan,
+                                contentColor = DeepOrbit,
+                                disabledContainerColor = PanelElevated,
+                                disabledContentColor = TextSecondary,
+                            ),
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(if (active) "ACTIVE" else if (owned) "SELECT" else "$cost C")
@@ -293,6 +311,10 @@ fun MissionsScreen(
                     }
                     Button(
                         onClick = { onClaimDaily(profile) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SolarGold,
+                            contentColor = DeepOrbit,
+                        ),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text("CLAIM")
@@ -318,6 +340,12 @@ fun MissionsScreen(
                                     Button(
                                         onClick = { onClaimMission(profile, m) },
                                         enabled = !m.claimed && m.progress >= m.target,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = EmeraldShield,
+                                            contentColor = DeepOrbit,
+                                            disabledContainerColor = PanelElevated,
+                                            disabledContentColor = TextSecondary,
+                                        ),
                                         modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
                                         Text(if (m.claimed) "CLAIMED" else "CLAIM")
@@ -487,6 +515,8 @@ fun SettingsScreen(
                 unfocusedTextColor = TextPrimary,
                 focusedBorderColor = ElectricCyan,
                 unfocusedBorderColor = OutlineTactical,
+                focusedLabelColor = ElectricCyan,
+                unfocusedLabelColor = TextSecondary,
                 cursorColor = ElectricCyan,
             ),
             modifier = Modifier.fillMaxWidth(),

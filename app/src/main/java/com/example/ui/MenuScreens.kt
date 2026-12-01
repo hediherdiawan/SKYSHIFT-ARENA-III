@@ -77,6 +77,7 @@ import com.example.game.model.BotDifficulty
 import com.example.game.model.ContinuousPlayConfig
 import com.example.game.model.GameLevel
 import com.example.game.model.GameMode
+import com.example.game.net.LanWebSocketServer
 import com.example.ui.theme.CrimsonBoss
 import com.example.ui.theme.DeepOrbit
 import com.example.ui.theme.ElectricCyan
@@ -298,6 +299,33 @@ private fun skyShiftChipColors(): SelectableChipColors = FilterChipDefaults.filt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun TeamSelectionRow(
+    selectedTeam: Int?,
+    includeAuto: Boolean = true,
+    onSelectTeam: (Int?) -> Unit,
+) {
+    val chipColors = skyShiftChipColors()
+    val options = buildList {
+        if (includeAuto) add(null to "Auto (Default / Server)")
+        add(0 to "FFA")
+        add(1 to "Team 1 (Blue)")
+        add(2 to "Team 2 (Red)")
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (teamVal, label) ->
+            FilterChip(
+                selected = selectedTeam == teamVal,
+                onClick = { onSelectTeam(teamVal) },
+                colors = chipColors,
+                label = { Text(label) },
+                modifier = Modifier.testTag("team_chip_${teamVal?.toString() ?: "auto"}"),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun SinglePlayerSetupScreen(
     profile: UserProfile?,
     onBack: () -> Unit,
@@ -312,6 +340,7 @@ fun SinglePlayerSetupScreen(
         itemsEnabled: Boolean,
         continuousPlay: Boolean,
         continuousConfig: ContinuousPlayConfig,
+        preferredTeam: Int?,
     ) -> Unit,
 ) {
     BackHandler { onBack() }
@@ -319,6 +348,7 @@ fun SinglePlayerSetupScreen(
     var selectedLevel by remember { mutableStateOf(GameLevel.LEVEL_1) }
     var selectedArena by remember { mutableStateOf(ArenaId.MOUNTAIN_WARFARE) }
     var selectedDiff by remember { mutableStateOf(BotDifficulty.NORMAL) }
+    var preferredTeam by remember { mutableStateOf<Int?>(null) }
     var botCount by remember { mutableIntStateOf(5) }
     var durationMin by remember { mutableIntStateOf(5) }
     var respawn by remember { mutableStateOf(true) }
@@ -427,6 +457,9 @@ fun SinglePlayerSetupScreen(
             Switch(checked = continuousPlay, onCheckedChange = { continuousPlay = it })
         }
 
+        Text("TEAM SELECTION", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
+        TeamSelectionRow(selectedTeam = preferredTeam, includeAuto = true) { preferredTeam = it }
+
         if (continuousPlay) {
             ContinuousPlayPanel(contConfig) { contConfig = it }
         }
@@ -444,6 +477,7 @@ fun SinglePlayerSetupScreen(
                     itemsEnabled,
                     continuousPlay,
                     contConfig,
+                    preferredTeam,
                 )
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("launch_single_player_button"),
@@ -461,6 +495,7 @@ fun MultiplayerLobbyScreen(
     activeRoom: MultiplayerRoom?,
     publicRoomsState: UiState<List<MultiplayerRoom>>,
     defaultWsEndpoint: String,
+    lanHostUrl: String = "",
     onBack: () -> Unit,
     onCreateRoom: (
         arena: ArenaId,
@@ -479,6 +514,27 @@ fun MultiplayerLobbyScreen(
     onJoinByCode: (String) -> Unit,
     onLaunchRoom: (MultiplayerRoom, ContinuousPlayConfig, Int?) -> Unit,
     onLeaveRoom: () -> Unit,
+    onHostLan: (
+        arena: ArenaId,
+        mode: GameMode,
+        gameLevel: Int,
+        botCount: Int,
+        difficulty: BotDifficulty,
+        maxPlayers: Int,
+        durationMin: Int,
+        respawn: Boolean,
+        itemsEnabled: Boolean,
+        continuousPlay: Boolean,
+        continuousConfig: ContinuousPlayConfig,
+        preferredTeam: Int?,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onJoinLan: (
+        rawIpOrUrl: String,
+        preferredTeam: Int?,
+        mode: GameMode,
+        arena: ArenaId,
+        gameLevel: Int,
+    ) -> Unit = { _, _, _, _, _ -> },
 ) {
     BackHandler { onBack() }
     var selectedMode by remember { mutableStateOf(GameMode.DEATHMATCH) }
@@ -495,6 +551,8 @@ fun MultiplayerLobbyScreen(
     var continuousPlay by remember { mutableStateOf(false) }
     var contConfig by remember { mutableStateOf(ContinuousPlayConfig()) }
     var joinCode by remember { mutableStateOf("") }
+    var lanIpInput by remember { mutableStateOf("") }
+    val localLanIp = remember { LanWebSocketServer.getLocalLanIpAddress() }
     val resolvedEndpoint = defaultWsEndpoint.trim()
     val hasServerEndpoint = resolvedEndpoint.startsWith("wss://") || resolvedEndpoint.startsWith("ws://")
     val chipColors = skyShiftChipColors()
@@ -535,20 +593,7 @@ fun MultiplayerLobbyScreen(
                         color = if (roomWs.isNotBlank()) ElectricCyan else SolarGold,
                     )
                     Text("TEAM ASSIGNMENT", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            null to "Auto (Server / Default)",
-                            1 to "Team 1 (Blue)",
-                            2 to "Team 2 (Red)",
-                        ).forEach { (teamVal, label) ->
-                            FilterChip(
-                                selected = preferredTeam == teamVal,
-                                onClick = { preferredTeam = teamVal },
-                                colors = chipColors,
-                                label = { Text(label) },
-                            )
-                        }
-                    }
+                    TeamSelectionRow(selectedTeam = preferredTeam, includeAuto = true) { preferredTeam = it }
                     if (activeRoom.continuousPlay) {
                         ContinuousPlayPanel(contConfig) { contConfig = it }
                     }
@@ -572,6 +617,97 @@ fun MultiplayerLobbyScreen(
             }
         }
 
+        // Universal Team Selection (available to any user for Cloud or LAN)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, ElectricCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+            colors = CardDefaults.cardColors(containerColor = PanelSurface),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("PILIH TEAM KAMU (UNTUK SEMUA PEMAIN)", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
+                TeamSelectionRow(selectedTeam = preferredTeam, includeAuto = true) { preferredTeam = it }
+            }
+        }
+
+        // LAN Multiplayer Card (Offline Wi-Fi / Hotspot — Join Anytime + Random BOT Eviction)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.5.dp, SolarGold.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
+            colors = CardDefaults.cardColors(containerColor = PanelElevated),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("LAN MULTIPLAYER (WI-FI • MASUK KAPAN SAJA)", style = MaterialTheme.typography.labelLarge, color = SolarGold)
+                Text(
+                    text = "IP Perangkat Ini: $localLanIp:${LanWebSocketServer.DEFAULT_LAN_PORT}" +
+                        (if (lanHostUrl.isNotBlank()) " • Aktif: $lanHostUrl" else ""),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ElectricCyan,
+                )
+                Text(
+                    text = "Pemain LAN bisa bergabung kapan saja meski game sudah berjalan. Jika room penuh, 1 BOT dipilih acak & dikeluarkan otomatis.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Button(
+                    onClick = {
+                        onHostLan(
+                            selectedArena,
+                            selectedMode,
+                            selectedGameLevel,
+                            botCount,
+                            diff,
+                            maxPlayers,
+                            durationMin,
+                            respawn,
+                            itemsEnabled,
+                            continuousPlay,
+                            contConfig,
+                            preferredTeam,
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldShield, contentColor = DeepOrbit),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("host_lan_button"),
+                ) {
+                    Text("HOST LAN MATCH ($localLanIp)", style = MaterialTheme.typography.labelLarge, color = DeepOrbit)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = lanIpInput,
+                        onValueChange = { lanIpInput = it },
+                        label = { Text("IP LAN Host (misal: 192.168.1.10)", color = TextSecondary) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedBorderColor = SolarGold,
+                            unfocusedBorderColor = OutlineTactical,
+                            focusedLabelColor = SolarGold,
+                            unfocusedLabelColor = TextSecondary,
+                            cursorColor = SolarGold,
+                        ),
+                        modifier = Modifier.weight(1f).testTag("lan_ip_input"),
+                    )
+                    Button(
+                        onClick = {
+                            onJoinLan(lanIpInput, preferredTeam, selectedMode, selectedArena, selectedGameLevel)
+                        },
+                        enabled = lanIpInput.trim().isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SolarGold,
+                            contentColor = DeepOrbit,
+                            disabledContainerColor = PanelSurface,
+                            disabledContentColor = TextSecondary,
+                        ),
+                        modifier = Modifier.heightIn(min = 52.dp).testTag("join_lan_button"),
+                    ) {
+                        Text("JOIN LAN", color = if (lanIpInput.trim().isNotEmpty()) DeepOrbit else TextSecondary)
+                    }
+                }
+            }
+        }
+
         // Join by Room Code
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
@@ -584,6 +720,8 @@ fun MultiplayerLobbyScreen(
                     unfocusedTextColor = TextPrimary,
                     focusedBorderColor = ElectricCyan,
                     unfocusedBorderColor = OutlineTactical,
+                    focusedLabelColor = ElectricCyan,
+                    unfocusedLabelColor = TextSecondary,
                     cursorColor = ElectricCyan,
                 ),
                 modifier = Modifier.weight(1f).testTag("join_room_code_input"),
@@ -591,10 +729,15 @@ fun MultiplayerLobbyScreen(
             Button(
                 onClick = { onJoinByCode(joinCode) },
                 enabled = joinCode.length == 6,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = DeepOrbit),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ElectricCyan,
+                    contentColor = DeepOrbit,
+                    disabledContainerColor = PanelSurface,
+                    disabledContentColor = TextSecondary,
+                ),
                 modifier = Modifier.heightIn(min = 52.dp).testTag("join_room_button"),
             ) {
-                Text("JOIN", color = DeepOrbit)
+                Text("JOIN", color = if (joinCode.length == 6) DeepOrbit else TextSecondary)
             }
         }
 

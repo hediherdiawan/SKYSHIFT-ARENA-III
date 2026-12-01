@@ -475,3 +475,105 @@ test("Server determines team in team modes, allows host/server override, falls b
     });
   }
 });
+
+test("Any player can select_team, NAMPAN_MBG syncs 2000ms for human/bot, and full room evicts random bot on join", async () => {
+  const { NAMPAN_MBG_DURATION_MS } = require("./server");
+  assert.equal(NAMPAN_MBG_DURATION_MS, 2000);
+
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  let hostClient;
+  let joinerClient;
+  try {
+    hostClient = await connectWsClient(port);
+    hostClient.sendJson({
+      type: "join",
+      roomCode: "LAN99",
+      userId: "host_uid",
+      idToken: "TEST_TOKEN:host_uid",
+      callsign: "HostAce",
+      isHost: true,
+      maxPlayers: 3,
+      modeId: "TEAM_BATTLE",
+      teamBased: true,
+    });
+    await hostClient.waitFor((m) => m.type === "joined_ack");
+
+    // Host populates 2 bots -> total occupants = 1 human + 2 bots = 3 (room is full at maxPlayers=3)
+    hostClient.sendJson({
+      type: "bot_snapshot",
+      roomCode: "LAN99",
+      bots: [
+        { id: "bot_alpha", callsign: "AlphaBot", aircraftId: "PINK_CAT", x: 600, y: 600, hp: 100, maxHp: 100, armor: 40, alive: true },
+        { id: "bot_beta", callsign: "BetaBot", aircraftId: "SKY_PIRATE", x: 800, y: 600, hp: 100, maxHp: 100, armor: 40, alive: true },
+      ],
+    });
+    await hostClient.waitFor((m) => m.type === "state_snapshot" && m.bots.length === 2);
+
+    // Joiner enters mid-match into full room -> random bot must be evicted
+    joinerClient = await connectWsClient(port);
+    joinerClient.sendJson({
+      type: "join",
+      roomCode: "LAN99",
+      userId: "joiner_uid",
+      idToken: "TEST_TOKEN:joiner_uid",
+      callsign: "JoinerAnytime",
+      isHost: false,
+      preferredTeam: 1,
+    });
+    const joinAck = await joinerClient.waitFor((m) => m.type === "joined_ack");
+    assert.equal(joinAck.assignedTeam, 1);
+
+    const evictMsg = await hostClient.waitFor((m) => m.type === "bot_evicted");
+    assert.ok(evictMsg.botId === "bot_alpha" || evictMsg.botId === "bot_beta");
+    assert.equal(evictMsg.joinedUserId, "joiner_uid");
+
+    // Non-host player switches their own team via select_team
+    joinerClient.sendJson({ type: "select_team", team: 2 });
+    const teamUpdated = await hostClient.waitFor((m) => m.type === "team_assigned" && m.userId === "joiner_uid" && m.team === 2);
+    assert.equal(teamUpdated.teamSource, "PLAYER");
+
+    // Human picks up NAMPAN_MBG -> 2000ms super shot broadcast
+    joinerClient.sendJson({
+      type: "pickup_request",
+      roomCode: "LAN99",
+      userId: "joiner_uid",
+      itemId: 901,
+      itemType: "NAMPAN_MBG",
+      isHuman: true,
+    });
+    const nampanHuman = await hostClient.waitFor((m) => m.type === "nampan_mbg_activated" && m.userId === "joiner_uid");
+    assert.equal(nampanHuman.isHuman, true);
+    assert.equal(nampanHuman.durationMs, 2000);
+
+    // Remaining bot picks up NAMPAN_MBG -> 2000ms Badak transform broadcast
+    const remainingBotId = evictMsg.botId === "bot_alpha" ? "bot_beta" : "bot_alpha";
+    hostClient.sendJson({
+      type: "pickup_request",
+      roomCode: "LAN99",
+      userId: remainingBotId,
+      itemId: 902,
+      itemType: "NAMPAN_MBG",
+      isHuman: false,
+    });
+    const nampanBot = await joinerClient.waitFor((m) => m.type === "nampan_mbg_activated" && m.userId === remainingBotId);
+    assert.equal(nampanBot.isHuman, false);
+    assert.equal(nampanBot.durationMs, 2000);
+  } finally {
+    if (hostClient) hostClient.close();
+    if (joinerClient) joinerClient.close();
+    if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      };
+      server.close(finish);
+      setTimeout(finish, 40);
+    });
+  }
+});

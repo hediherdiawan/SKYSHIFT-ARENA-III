@@ -54,13 +54,14 @@ interface EngineEventListener {
         isSpecial: Boolean,
     ) {}
     fun onItemSpawned(item: ItemDropEntity) {}
+    fun onPlayerDied(deathCount: Int) {}
 }
 
 /**
  * Deterministic 60Hz 2D Top-Down Air Combat Simulation Engine.
- * Supports all 6 aircraft, 7 arenas, 14 weapons, regular/rare/anomaly drops,
- * exact 3,000ms human-only DIVINE & EVIL events, 4 Auto Control priorities,
- * 5 Bot AI tiers, Continuous Play, and overflow-safe scoring.
+ * Supports all 6 aircraft, 7 arenas, 15 weapons, regular/rare/anomaly drops,
+ * magnetic Nampan MBG drop, exact 3,000ms human-only DIVINE & EVIL events,
+ * 4 Auto Control priorities, 5 Bot AI tiers, Continuous Play, and overflow-safe scoring.
  */
 class GameEngine(
     val config: MatchSetupConfig,
@@ -71,6 +72,9 @@ class GameEngine(
     companion object {
         const val DIVINE_DURATION_MS = 3_000L
         const val EVIL_DURATION_MS = 3_000L
+        const val NAMPAN_MBG_DURATION_MS = 2_000L
+        const val BADAK_DURATION_MS = 2_000L
+        const val NAMPAN_MAGNET_RANGE = 540f
         const val MISSILE_COOLDOWN_MS = 5_000L
         const val MAX_BOT_COUNT = 20
         private const val MAX_SAFE_SCORE = Long.MAX_VALUE / 4L
@@ -232,8 +236,9 @@ class GameEngine(
             battleRoyaleRadius = (battleRoyaleRadius - dtSec * 8f).coerceAtLeast(420f)
         }
 
-        // Check active Cosmic Boss (human with evilBossRemainingMs > 0)
+        // Check active Cosmic Boss (human with evilBossRemainingMs > 0) and Badak-transformed BOT
         val activeCosmicBoss = planes.firstOrNull { it.alive && it.isCosmicBoss }
+        val activeBadakBot = planes.firstOrNull { !it.isHuman && it.alive && it.isBadakTarget }
 
         // 1. Update planes
         val updatedPlanes = ArrayList<PlaneEntity>(planes.size)
@@ -278,15 +283,16 @@ class GameEngine(
                     worldH = worldH,
                     cosmicBoss = activeCosmicBoss,
                     timeSec = simTimeSec,
+                    badakBot = activeBadakBot,
                 )
                 else -> FlightCommand()
             }
 
             p = applyFlightPhysics(p, cmd, dtSec * freezeScale, clampedDtMs)
-            p = handleWeaponExecution(p, cmd, activeCosmicBoss)
+            p = handleWeaponExecution(p, cmd, activeCosmicBoss, activeBadakBot)
 
             if (p.isLocalPlayer) {
-                val target = AutoControlBrain.selectPriorityTarget(p, planes, activeCosmicBoss)
+                val target = AutoControlBrain.selectPriorityTarget(p, planes, activeCosmicBoss, activeBadakBot)
                 p = p.copy(lockedTargetId = target?.id)
                 if (target != null && target.id != lastLockedTargetId) {
                     lastLockedTargetId = target.id
@@ -370,12 +376,16 @@ class GameEngine(
                 alive = remote.alive,
                 shieldRemainingMs = if (remote.shieldActive) 500L else 0L,
                 boostRemainingMs = if (remote.boostActive) 300L else 0L,
+                nampanSuperShotRemainingMs = remote.nampanSuperShotRemainingMs,
                 divineRemainingMs = remote.divineRemainingMs,
                 evilBossRemainingMs = remote.evilBossRemainingMs,
                 transformForm = form,
             )
         }
         if (config.isMultiplayer && !config.isRoomHost) {
+            // Non-host mirrors authoritative bots directly from server snapshot (removes any evicted bots)
+            val botKeysToRemove = existingIds.keys.filter { !existingIds.getValue(it).isHuman && it !in remoteBots.keys }
+            botKeysToRemove.forEach { existingIds.remove(it) }
             for ((botId, remoteBot) in remoteBots) {
                 val aId = AircraftId.entries.firstOrNull { it.name == remoteBot.aircraftId } ?: AircraftId.ROMULAN_NIGHTMARE
                 val form = TransformForm.entries.firstOrNull { it.name == remoteBot.transformForm } ?: TransformForm.NONE
@@ -401,11 +411,20 @@ class GameEngine(
                     kills = remoteBot.kills,
                     alive = remoteBot.alive,
                     isBotBoss = remoteBot.isBotBoss,
+                    badakTransformRemainingMs = remoteBot.badakTransformRemainingMs,
                     transformForm = form,
                 )
             }
         }
         planes = existingIds.values.toMutableList()
+        if (config.isMultiplayer && config.isRoomHost) {
+            // Enforce LAN/Room maxPlayers by evicting a random BOT whenever humans + bots exceed room cap
+            val maxCap = config.maxPlayers.coerceAtLeast(2)
+            while (planes.size > maxCap) {
+                val evicted = evictRandomBot() ?: break
+                if (evicted.isBlank()) break
+            }
+        }
     }
 
     private fun tickPlaneTimers(p: PlaneEntity, dtMs: Long): PlaneEntity {
@@ -466,6 +485,8 @@ class GameEngine(
             empStunRemainingMs = (p.empStunRemainingMs - dtMs).coerceAtLeast(0L),
             transformRemainingMs = nextTransformMs,
             transformForm = nextForm,
+            nampanSuperShotRemainingMs = (p.nampanSuperShotRemainingMs - dtMs).coerceAtLeast(0L),
+            badakTransformRemainingMs = (p.badakTransformRemainingMs - dtMs).coerceAtLeast(0L),
             divineRemainingMs = nextDivine,
             evilBossRemainingMs = nextEvil,
             primaryCooldownMs = (p.primaryCooldownMs - dtMs).coerceAtLeast(0L),
@@ -620,6 +641,7 @@ class GameEngine(
         p: PlaneEntity,
         cmd: FlightCommand,
         cosmicBoss: PlaneEntity?,
+        badakBot: PlaneEntity? = null,
     ): PlaneEntity {
         // STRICT AUTO EVADE RULE: When Auto Evade is ON for local player (and Divine is not active),
         // ALL attacking is disabled!
@@ -644,21 +666,26 @@ class GameEngine(
 
         val rapidMult = if (p.rapidFireRemainingMs > 0L || p.isDivineActive || p.transformForm == TransformForm.CHAOS_FORM) 0.52f else 1f
 
-        // Primary Fire
-        if (cmd.firePrimary && primaryCd <= 0L) {
-            val weapon = cmd.overrideWeapon ?: when (p.transformForm) {
-                TransformForm.MBG_FORM -> WeaponType.PLASMA_CANNON
-                TransformForm.BOAT_FORM -> WeaponType.ROCKET
-                TransformForm.UFO_FORM -> WeaponType.LASER
-                TransformForm.CAT_FORM -> WeaponType.GATLING
-                else -> spec.primaryWeapon
+        // Primary Fire (with 2-second Human Nampan MBG Super-Tray Override!)
+        val hasNampanSuper = p.isHuman && p.nampanSuperShotRemainingMs > 0L
+        if ((cmd.firePrimary || hasNampanSuper) && primaryCd <= 0L) {
+            val weapon = when {
+                hasNampanSuper -> WeaponType.NAMPAN_MBG_CANNON
+                cmd.overrideWeapon != null -> cmd.overrideWeapon
+                else -> when (p.transformForm) {
+                    TransformForm.MBG_FORM -> WeaponType.PLASMA_CANNON
+                    TransformForm.BOAT_FORM -> WeaponType.ROCKET
+                    TransformForm.UFO_FORM -> WeaponType.LASER
+                    TransformForm.CAT_FORM -> WeaponType.GATLING
+                    else -> spec.primaryWeapon
+                }
             }
-            primaryCd = (weapon.cooldownMs * rapidMult).toLong().coerceAtLeast(38L)
+            primaryCd = if (hasNampanSuper) 75L else (weapon.cooldownMs * rapidMult).toLong().coerceAtLeast(38L)
 
-            val spreadAngles = if (p.tripleShotRemainingMs > 0L || p.isCosmicBoss || p.isDivineActive) {
-                listOf(-11f, 0f, 11f)
-            } else {
-                listOf(0f)
+            val spreadAngles = when {
+                hasNampanSuper -> listOf(-14f, 0f, 14f)
+                p.tripleShotRemainingMs > 0L || p.isCosmicBoss || p.isDivineActive -> listOf(-11f, 0f, 11f)
+                else -> listOf(0f)
             }
 
             for (offsetDeg in spreadAngles) {
@@ -667,6 +694,7 @@ class GameEngine(
                 val sx = cos(sRad).toFloat()
                 val sy = sin(sRad).toFloat()
                 val color = when (weapon) {
+                    WeaponType.NAMPAN_MBG_CANNON -> 0xFFFFD54FL
                     WeaponType.LASER -> 0xFF00E5FFL
                     WeaponType.PLASMA_CANNON -> 0xFFB388FFL
                     WeaponType.GATLING -> 0xFFFF80ABL
@@ -689,7 +717,11 @@ class GameEngine(
                         vy = projVy,
                         headingDeg = shotDeg,
                         damage = projDmg,
-                        radius = if (weapon == WeaponType.PLASMA_CANNON) 11f else 7f,
+                        radius = when (weapon) {
+                            WeaponType.NAMPAN_MBG_CANNON -> 22f
+                            WeaponType.PLASMA_CANNON -> 11f
+                            else -> 7f
+                        },
                         remainingLifeMs = 1500L,
                         colorArgb = if (p.isCosmicBoss) 0xFFFF2E54L else color,
                     )
@@ -728,7 +760,7 @@ class GameEngine(
                 listener?.onSfx(
                     when (weapon) {
                         WeaponType.LASER -> SfxType.LASER
-                        WeaponType.PLASMA_CANNON -> SfxType.PLASMA
+                        WeaponType.PLASMA_CANNON, WeaponType.NAMPAN_MBG_CANNON -> SfxType.PLASMA
                         else -> SfxType.MACHINE_GUN
                     }
                 )
@@ -740,7 +772,7 @@ class GameEngine(
             val weapon = spec.secondaryWeapon
             missileCd = MISSILE_COOLDOWN_MS
             if (!p.isDivineActive) missiles = (missiles - 1).coerceAtLeast(0)
-            val target = AutoControlBrain.selectPriorityTarget(p, planes, cosmicBoss)
+            val target = AutoControlBrain.selectPriorityTarget(p, planes, cosmicBoss, badakBot)
             val mx = p.x + dirX * (p.radius + 18f)
             val my = p.y + dirY * (p.radius + 18f)
             val mvx = dirX * weapon.projectileSpeed
@@ -1089,16 +1121,22 @@ class GameEngine(
             val respawnAllowed = config.mode != GameMode.BATTLE_ROYALE &&
                 (config.respawnEnabled || (config.continuousPlay && config.continuousConfig.autoRespawn))
 
+            val nextDeaths = target.deaths + 1
             planes[targetIndex] = target.copy(
                 hp = 0f,
                 armor = 0f,
                 alive = false,
-                deaths = target.deaths + 1,
+                deaths = nextDeaths,
                 killStreak = 0,
+                nampanSuperShotRemainingMs = 0L,
+                badakTransformRemainingMs = 0L,
                 divineRemainingMs = 0L,
                 evilBossRemainingMs = 0L,
                 respawnRemainingMs = if (respawnAllowed) 2500L else Long.MAX_VALUE,
             )
+            if (target.isLocalPlayer) {
+                listener?.onPlayerDied(nextDeaths)
+            }
 
             // Award kill & overflow-safe score to attacker
             val attackerIdx = planes.indexOfFirst { it.id == attackerId }
@@ -1167,13 +1205,35 @@ class GameEngine(
     }
 
     private fun updateItemDrops(dtMs: Long) {
+        val dtSec = dtMs / 1000f
         val iter = items.listIterator()
         while (iter.hasNext()) {
-            val item = iter.next()
+            var item = iter.next()
             val rem = item.remainingLifeMs - dtMs
             if (rem <= 0L) {
                 iter.remove()
                 continue
+            }
+
+            // MAGNETIC NAMPAN MBG: Pulls smoothly toward nearest alive plane from long range!
+            if (item.type == ItemType.NAMPAN_MBG) {
+                val nearest = planes
+                    .asSequence()
+                    .filter { it.alive }
+                    .minByOrNull { hypot(it.x - item.x, it.y - item.y) }
+                if (nearest != null) {
+                    val dx = nearest.x - item.x
+                    val dy = nearest.y - item.y
+                    val dist = hypot(dx, dy)
+                    if (dist in 1f..NAMPAN_MAGNET_RANGE) {
+                        val pullSpeed = 360f + (1f - (dist / NAMPAN_MAGNET_RANGE)) * 620f
+                        val step = minOf(dist, pullSpeed * dtSec)
+                        item = item.copy(
+                            x = item.x + (dx / dist) * step,
+                            y = item.y + (dy / dist) * step,
+                        )
+                    }
+                }
             }
 
             var pickedByIndex = -1
@@ -1184,7 +1244,8 @@ class GameEngine(
                 if (!p.isHuman && (item.type == ItemType.DIVINE_DROP || item.type == ItemType.EVIL_DROP)) {
                     continue
                 }
-                if (hypot(p.x - item.x, p.y - item.y) <= p.radius + 36f) {
+                val pickupRadius = if (item.type == ItemType.NAMPAN_MBG) p.radius + 78f else p.radius + 36f
+                if (hypot(p.x - item.x, p.y - item.y) <= pickupRadius) {
                     pickedByIndex = idx
                     break
                 }
@@ -1192,7 +1253,7 @@ class GameEngine(
 
             if (pickedByIndex >= 0) {
                 val picker = planes[pickedByIndex]
-                if (config.isMultiplayer && picker.isLocalPlayer) {
+                if (config.isMultiplayer && (picker.isLocalPlayer || (config.isRoomHost && !picker.isHuman))) {
                     listener?.onPickupItem(item.id, item.type)
                 }
                 applyItemEffect(pickedByIndex, item.type)
@@ -1205,7 +1266,7 @@ class GameEngine(
 
     /**
      * Applies item pickup effects. Enforces human-only rule for DIVINE_DROP and EVIL_DROP
-     * with exact 3,000 ms duration.
+     * with exact 3,000 ms duration, plus magnetic NAMPAN_MBG (2s Super Shot for Human, 2s Badak target for BOT).
      */
     fun applyItemEffect(planeIndex: Int, itemType: ItemType): Boolean {
         val p = planes.getOrNull(planeIndex) ?: return false
@@ -1261,6 +1322,19 @@ class GameEngine(
             ItemType.TRANSFORM_MINI -> p.copy(storedAnomaly = TransformForm.MINI_FORM)
             ItemType.TRANSFORM_RUBBER -> p.copy(storedAnomaly = TransformForm.RUBBER_FORM)
             ItemType.TRANSFORM_CHAOS -> p.copy(storedAnomaly = TransformForm.CHAOS_FORM)
+            ItemType.NAMPAN_MBG -> {
+                if (p.isHuman) {
+                    if (p.isLocalPlayer) {
+                        listener?.onSfx(SfxType.DIVINE)
+                        pushAlert("NAMPAN MBG SUPER SHOT! (2.0s)")
+                    }
+                    p.copy(nampanSuperShotRemainingMs = NAMPAN_MBG_DURATION_MS)
+                } else {
+                    listener?.onSfx(SfxType.TRANSFORM)
+                    pushAlert("${p.callsign} JADI PESAWAT BADAK! SEMUA BOT SERANG!")
+                    p.copy(badakTransformRemainingMs = BADAK_DURATION_MS)
+                }
+            }
 
             ItemType.DIVINE_DROP -> {
                 if (p.isLocalPlayer) {
@@ -1290,7 +1364,7 @@ class GameEngine(
             }
         }
         planes[planeIndex] = updated
-        if (updated.isLocalPlayer && itemType.category == ItemCategory.ANOMALY) {
+        if (updated.isLocalPlayer && itemType.category == ItemCategory.ANOMALY && itemType != ItemType.NAMPAN_MBG) {
             pushAlert("ANOMALY READY: TAP TRANSFORM")
         }
         return true
@@ -1326,6 +1400,9 @@ class GameEngine(
     }
 
     private fun updateSpawners(dtMs: Long) {
+        val isAuthoritativeSpawner = !config.isMultiplayer || config.isRoomHost
+        if (!isAuthoritativeSpawner) return
+
         val randomDropsEnabled = config.itemsEnabled &&
             (!config.continuousPlay || config.continuousConfig.randomItemDrop)
         if (randomDropsEnabled) {
@@ -1347,7 +1424,13 @@ class GameEngine(
                 waveSpawnCooldownMs = 14_000L
                 waveNumber++
                 val aliveBots = planes.count { !it.isHuman && it.alive }
-                val botCap = maxOf(8, config.botCount.coerceIn(0, MAX_BOT_COUNT))
+                val baseCap = maxOf(8, config.botCount.coerceIn(0, MAX_BOT_COUNT))
+                val botCap = if (config.isMultiplayer) {
+                    val humanCount = planes.count { it.isHuman }
+                    minOf(baseCap, (config.maxPlayers - humanCount).coerceAtLeast(0))
+                } else {
+                    baseCap
+                }
                 if (aliveBots < botCap) {
                     val idx = planes.size
                     val aId = AircraftId.entries[idx % AircraftId.entries.size]
@@ -1384,8 +1467,9 @@ class GameEngine(
         val type = when {
             allowRareAndSpecial && roll < 0.045f -> ItemType.DIVINE_DROP
             allowRareAndSpecial && roll < 0.09f -> ItemType.EVIL_DROP
-            allowRareAndSpecial && roll < 0.24f -> ItemType.entries.filter { it.category == ItemCategory.ANOMALY }.random()
-            allowRareAndSpecial && roll < 0.42f -> ItemType.entries.filter { it.category == ItemCategory.RARE }.random()
+            roll < 0.17f -> ItemType.NAMPAN_MBG
+            allowRareAndSpecial && roll < 0.30f -> ItemType.entries.filter { it.category == ItemCategory.ANOMALY && it != ItemType.NAMPAN_MBG }.random()
+            allowRareAndSpecial && roll < 0.46f -> ItemType.entries.filter { it.category == ItemCategory.RARE }.random()
             else -> ItemType.entries.filter { it.category == ItemCategory.REGULAR }.random()
         }
         val drop = ItemDropEntity(
@@ -1399,6 +1483,24 @@ class GameEngine(
             listener?.onItemSpawned(drop)
         }
         return drop
+    }
+
+    fun setLocalPlayerTeam(team: Int) {
+        val safeTeam = team.coerceIn(0, 4)
+        val idx = planes.indexOfFirst { it.isLocalPlayer }
+        if (idx >= 0) {
+            planes[idx] = planes[idx].copy(team = safeTeam)
+            pushAlert(if (safeTeam == 0) "TEAM: FREE FOR ALL" else "TEAM BERUBAH: TEAM $safeTeam")
+        }
+    }
+
+    fun evictRandomBot(preferredBotId: String? = null): String? {
+        val bots = planes.filter { !it.isHuman }
+        if (bots.isEmpty()) return null
+        val chosen = preferredBotId?.let { id -> bots.firstOrNull { it.id == id } } ?: bots.random()
+        planes.removeAll { it.id == chosen.id }
+        pushAlert("BOT ${chosen.callsign} KELUAR (DIGANTIKAN PEMAIN BARU)")
+        return chosen.id
     }
 
     /**
@@ -1458,12 +1560,19 @@ class GameEngine(
                     if (!alive && t.alive) {
                         particlePool.emitExplosion(t.x, t.y, scale = if (t.isCosmicBoss) 2.2f else 1.3f, crimson = t.isCosmicBoss)
                     }
+                    val nextDeaths = if (!alive && t.alive) t.deaths + 1 else t.deaths
                     planes[idx] = t.copy(
                         hp = nextHp,
                         armor = nextArmor,
                         alive = alive,
+                        deaths = nextDeaths,
+                        nampanSuperShotRemainingMs = if (!alive) 0L else t.nampanSuperShotRemainingMs,
+                        badakTransformRemainingMs = if (!alive) 0L else t.badakTransformRemainingMs,
                         respawnRemainingMs = if (!alive) 2500L else 0L,
                     )
+                    if (!alive && t.alive && t.isLocalPlayer) {
+                        listener?.onPlayerDied(nextDeaths)
+                    }
                 }
                 val rawAtk = event.optString("attackerId")
                 if (rawAtk == localUserId) {
@@ -1573,6 +1682,34 @@ class GameEngine(
                     }
                 }
             }
+            "bot_evicted" -> {
+                val evictedId = event.optString("botId")
+                if (evictedId.isNotBlank()) {
+                    evictRandomBot(evictedId)
+                }
+            }
+            "nampan_mbg_activated" -> {
+                val uid = event.optString("userId")
+                val isHuman = event.optBoolean("isHuman", true)
+                val dur = event.optLong("durationMs", NAMPAN_MBG_DURATION_MS)
+                val targetId = when {
+                    uid == localUserId -> "local_player"
+                    uid.startsWith("bot_") || uid.startsWith("wave_bot_") -> uid
+                    else -> "remote_$uid"
+                }
+                val idx = planes.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                    val p = planes[idx]
+                    planes[idx] = if (isHuman) {
+                        p.copy(nampanSuperShotRemainingMs = dur)
+                    } else {
+                        p.copy(badakTransformRemainingMs = dur)
+                    }
+                    pushAlert(
+                        if (isHuman) "${p.callsign}: NAMPAN MBG SUPER SHOT!" else "${p.callsign} JADI PESAWAT BADAK! SERANG!"
+                    )
+                }
+            }
             "reconnect_restored" -> {
                 val pObj = event.optJSONObject("player")
                 if (pObj != null) {
@@ -1606,6 +1743,7 @@ class GameEngine(
     fun snapshotUi(wsState: String): ArenaUiSnapshot {
         val local = planes.firstOrNull { it.isLocalPlayer }
         val activeBoss = planes.firstOrNull { it.alive && (it.isCosmicBoss || it.isBotBoss) }
+        val activeBadak = planes.firstOrNull { !it.isHuman && it.alive && it.isBadakTarget }
         val lockedTarget = local?.lockedTargetId?.let { id -> planes.firstOrNull { it.id == id } }
         val totalSec = config.durationMinutes * 60
         val remSec = (totalSec - (elapsedMatchMs / 1000L).toInt()).coerceAtLeast(0)
@@ -1638,7 +1776,9 @@ class GameEngine(
             unlimitedTime = unlimited,
             divineRemainingMs = local?.divineRemainingMs ?: 0L,
             evilRemainingMs = activeBoss?.evilBossRemainingMs ?: 0L,
+            nampanRemainingMs = local?.nampanSuperShotRemainingMs ?: 0L,
             activeBossName = activeBoss?.callsign,
+            badakBotName = activeBadak?.callsign,
             transformForm = local?.transformForm ?: TransformForm.NONE,
             storedRareWeapon = local?.storedRareWeapon,
             storedAnomaly = local?.storedAnomaly,

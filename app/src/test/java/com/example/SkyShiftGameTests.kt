@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.game.audio.VoiceDirector
 import com.example.game.engine.AutoControlBrain
 import com.example.game.engine.GameEngine
 import com.example.game.engine.ParticlePool
@@ -13,13 +14,25 @@ import com.example.game.model.ContinuousPlayConfig
 import com.example.game.model.DamageStage
 import com.example.game.model.FlightCommand
 import com.example.game.model.GameMode
+import com.example.game.model.ItemDropEntity
 import com.example.game.model.ItemType
 import com.example.game.model.MatchSetupConfig
 import com.example.game.model.PlaneEntity
 import com.example.game.model.ProjectileEntity
 import com.example.game.model.WeaponType
+import com.example.game.net.LanWebSocketServer
 import com.example.game.net.RemotePilotState
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -481,5 +494,251 @@ class SkyShiftGameTests {
             localUserId = "uid_local",
         )
         assertEquals(1, teamEngine.planes.first { it.isLocalPlayer }.team)
+    }
+
+    @Test
+    fun `BOT AI ignores player AutoControlSettings and scales behavior by difficulty`() {
+        val engine = createTestEngine(botCount = 2)
+        // Enable player Auto Evade (which disables player attack) + Auto Shoot OFF etc.
+        engine.autoControls = AutoControlSettings(
+            autoAim = false,
+            autoRoam = false,
+            autoEvade = true,
+            autoShoot = false,
+        )
+        val player = engine.planes.first { it.isLocalPlayer }
+        val bot = engine.planes.first { !it.isHuman }
+        // Place bot aiming directly at player within weapon range
+        val alignedBot = bot.copy(x = player.x - 240f, y = player.y, headingDeg = 0f, primaryCooldownMs = 0L)
+        val allPlanes = listOf(player, alignedBot)
+
+        val cmdWithEvadeOn = AutoControlBrain.resolveBotCommand(
+            bot = alignedBot,
+            difficulty = BotDifficulty.ADVANCED,
+            planes = allPlanes,
+            projectiles = emptyList(),
+            items = emptyList(),
+            obstacles = emptyList(),
+            worldW = engine.worldW,
+            worldH = engine.worldH,
+            cosmicBoss = null,
+            timeSec = 1.0f,
+            badakBot = null,
+        )
+        // BOT must still fire & attack even though player's Auto Evade is ON!
+        assertTrue(cmdWithEvadeOn.firePrimary)
+
+        // Compare Beginner vs Nightmare lead/aggression responsiveness when target moves tangentially
+        val movingTarget = player.copy(vx = 0f, vy = 420f)
+        val testBot = alignedBot.copy(x = movingTarget.x - 420f, y = movingTarget.y, headingDeg = 0f)
+        val beginnerCmd = AutoControlBrain.resolveBotCommand(
+            bot = testBot,
+            difficulty = BotDifficulty.BEGINNER,
+            planes = listOf(movingTarget, testBot),
+            projectiles = emptyList(),
+            items = emptyList(),
+            obstacles = emptyList(),
+            worldW = engine.worldW,
+            worldH = engine.worldH,
+            cosmicBoss = null,
+            timeSec = 2.0f,
+            badakBot = null,
+        )
+        val nightmareCmd = AutoControlBrain.resolveBotCommand(
+            bot = testBot,
+            difficulty = BotDifficulty.NIGHTMARE,
+            planes = listOf(movingTarget, testBot),
+            projectiles = emptyList(),
+            items = emptyList(),
+            obstacles = emptyList(),
+            worldW = engine.worldW,
+            worldH = engine.worldH,
+            cosmicBoss = null,
+            timeSec = 2.0f,
+            badakBot = null,
+        )
+        // Nightmare predicts moving target's Y velocity more than Beginner
+        assertTrue(nightmareCmd.aimY > beginnerCmd.aimY)
+    }
+
+    @Test
+    fun `NAMPAN MBG pulls magnetically, grants 2s tray super shot to human, and turns bot into Badak targeted by all bots`() {
+        val engine = createTestEngine(botCount = 3)
+        val pIdx = engine.planes.indexOfFirst { it.isLocalPlayer }
+        val player = engine.planes[pIdx]
+
+        // 1. Magnetic attraction test: drop Nampan MBG 280px away -> moves closer to player on step
+        val magnetDrop = ItemDropEntity(
+            id = 8801L,
+            type = ItemType.NAMPAN_MBG,
+            x = player.x + 260f,
+            y = player.y,
+        )
+        engine.items.add(magnetDrop)
+        val distBefore = hypot(magnetDrop.x - player.x, magnetDrop.y - player.y)
+        engine.step(50L, FlightCommand())
+        val trackedDrop = engine.items.firstOrNull { it.id == 8801L }
+        val distAfter = trackedDrop?.let { hypot(it.x - engine.planes.first { pl -> pl.isLocalPlayer }.x, it.y - engine.planes.first { pl -> pl.isLocalPlayer }.y) } ?: 0f
+        assertTrue(distAfter < distBefore)
+
+        // 2. Human pickup grants 2,000ms NAMPAN_MBG_CANNON firing flying Nampan MBG trays
+        val hIdx = engine.planes.indexOfFirst { it.isLocalPlayer }
+        assertTrue(engine.applyItemEffect(hIdx, ItemType.NAMPAN_MBG))
+        assertEquals(2000L, engine.planes[hIdx].nampanSuperShotRemainingMs)
+        engine.step(50L, FlightCommand(firePrimary = true))
+        assertTrue(engine.projectiles.any { it.ownerId == "local_player" && it.weaponType == WeaponType.NAMPAN_MBG_CANNON })
+
+        // Expire 2 seconds -> cleanly clears super shot
+        repeat(42) { engine.step(50L, FlightCommand()) }
+        assertEquals(0L, engine.planes.first { it.isLocalPlayer }.nampanSuperShotRemainingMs)
+
+        // 3. Bot pickup transforms that bot into Pesawat Badak for 2,000ms & all other bots target it!
+        val bIdx = engine.planes.indexOfFirst { !it.isHuman }
+        assertTrue(engine.applyItemEffect(bIdx, ItemType.NAMPAN_MBG))
+        val badakBot = engine.planes[bIdx]
+        assertEquals(2000L, badakBot.badakTransformRemainingMs)
+        assertTrue(badakBot.isBadakTarget)
+
+        for (otherBot in engine.planes.filter { !it.isHuman && it.id != badakBot.id }) {
+            val target = AutoControlBrain.selectPriorityTarget(otherBot, engine.planes, cosmicBoss = null, badakBot = badakBot)
+            assertEquals(badakBot.id, target?.id)
+        }
+
+        // Advance past 2,000ms -> Badak expires cleanly
+        repeat(42) { engine.step(50L, FlightCommand()) }
+        assertEquals(0L, engine.planes.first { it.id == badakBot.id }.badakTransformRemainingMs)
+    }
+
+    @Test
+    fun `Indonesian death defiance phrases trigger after multiple player deaths`() {
+        assertEquals(null, VoiceDirector.pickDeathDefiancePhrase(0))
+        assertEquals(null, VoiceDirector.pickDeathDefiancePhrase(1))
+        val seen = mutableSetOf<String>()
+        val rng = Random(42)
+        repeat(20) {
+            val phrase = VoiceDirector.pickDeathDefiancePhrase(2, rng)
+            assertNotNull(phrase)
+            seen.add(phrase!!)
+        }
+        assertTrue("SAYA AKAN LAWAN" in seen)
+        assertTrue("Nyawiiiiiiiiiiit" in seen)
+    }
+
+    @Test
+    fun `Local player can change team anytime and evictRandomBot removes a bot cleanly`() {
+        val engine = createTestEngine(mode = GameMode.TEAM_BATTLE, botCount = 3)
+        engine.setLocalPlayerTeam(2)
+        assertEquals(2, engine.planes.first { it.isLocalPlayer }.team)
+        engine.setLocalPlayerTeam(1)
+        assertEquals(1, engine.planes.first { it.isLocalPlayer }.team)
+
+        val beforeBots = engine.planes.count { !it.isHuman }
+        val evictedId = engine.evictRandomBot()
+        assertNotNull(evictedId)
+        assertEquals(beforeBots - 1, engine.planes.count { !it.isHuman })
+    }
+
+    @Test
+    fun `Embedded LanWebSocketServer allows join anytime, evicts random bot when full, and lets any player choose team`() {
+        val lanServer = LanWebSocketServer(port = 0, maxPlayers = 2, roomCode = "LAN99", modeId = "TEAM_BATTLE", teamBased = true)
+        lanServer.start()
+        val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+        try {
+            val url = "ws://127.0.0.1:${lanServer.boundPort}/ws"
+            val hostMsgs = CopyOnWriteArrayList<JSONObject>()
+            val peerMsgs = CopyOnWriteArrayList<JSONObject>()
+            val hostJoinedLatch = CountDownLatch(1)
+            val peerJoinedLatch = CountDownLatch(1)
+            val evictLatch = CountDownLatch(1)
+            val teamLatch = CountDownLatch(1)
+
+            val hostWs = client.newWebSocket(
+                Request.Builder().url(url).build(),
+                object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = JSONObject(text)
+                        hostMsgs.add(obj)
+                        when (obj.optString("type")) {
+                            "joined_ack" -> hostJoinedLatch.countDown()
+                            "bot_evicted" -> evictLatch.countDown()
+                            "team_assigned" -> if (obj.optString("userId") == "peer_1" && obj.optInt("team") == 2) teamLatch.countDown()
+                        }
+                    }
+                },
+            )
+
+            hostWs.send(
+                JSONObject().apply {
+                    put("type", "join")
+                    put("roomCode", "LAN99")
+                    put("userId", "host_1")
+                    put("idToken", "LAN_TOKEN:host_1")
+                    put("callsign", "HostLAN")
+                    put("isHost", true)
+                    put("maxPlayers", 2)
+                }.toString()
+            )
+            assertTrue(hostJoinedLatch.await(3, TimeUnit.SECONDS))
+
+            // Publish 1 bot -> room at capacity (1 human + 1 bot = 2/2)
+            hostWs.send(
+                JSONObject().apply {
+                    put("type", "bot_snapshot")
+                    put(
+                        "bots",
+                        JSONArray().put(
+                            JSONObject().apply {
+                                put("id", "bot_0")
+                                put("callsign", "BotZero")
+                                put("aircraftId", "PINK_CAT")
+                                put("x", 500.0)
+                                put("y", 500.0)
+                                put("hp", 100.0)
+                                put("maxHp", 100.0)
+                                put("armor", 40.0)
+                                put("alive", true)
+                            }
+                        )
+                    )
+                }.toString()
+            )
+
+            Thread.sleep(150L)
+
+            // Peer joins anytime -> bot_0 must be randomly evicted to make room
+            val peerWs = client.newWebSocket(
+                Request.Builder().url(url).build(),
+                object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = JSONObject(text)
+                        peerMsgs.add(obj)
+                        if (obj.optString("type") == "joined_ack") peerJoinedLatch.countDown()
+                    }
+                },
+            )
+            peerWs.send(
+                JSONObject().apply {
+                    put("type", "join")
+                    put("roomCode", "LAN99")
+                    put("userId", "peer_1")
+                    put("idToken", "LAN_TOKEN:peer_1")
+                    put("callsign", "PeerLAN")
+                    put("isHost", false)
+                    put("preferredTeam", 1)
+                }.toString()
+            )
+            assertTrue(peerJoinedLatch.await(3, TimeUnit.SECONDS))
+            assertTrue(evictLatch.await(3, TimeUnit.SECONDS))
+            assertTrue(hostMsgs.any { it.optString("type") == "bot_evicted" && it.optString("botId") == "bot_0" })
+
+            // Non-host peer switches own team to Team 2
+            peerWs.send(JSONObject().apply { put("type", "select_team"); put("team", 2) }.toString())
+            assertTrue(teamLatch.await(3, TimeUnit.SECONDS))
+
+            hostWs.close(1000, "done")
+            peerWs.close(1000, "done")
+        } finally {
+            lanServer.stop()
+        }
     }
 }

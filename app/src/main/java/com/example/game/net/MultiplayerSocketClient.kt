@@ -44,6 +44,8 @@ data class RemotePilotState(
     val boostActive: Boolean = false,
     val divineRemainingMs: Long,
     val evilBossRemainingMs: Long,
+    val nampanSuperShotRemainingMs: Long = 0L,
+    val badakTransformRemainingMs: Long = 0L,
     val transformForm: String,
     val team: Int,
 )
@@ -73,6 +75,7 @@ class MultiplayerSocketClient {
     private var lastModeId: String = "DEATHMATCH"
     private var lastTeamBased: Boolean = false
     private var lastPreferredTeam: Int? = null
+    private var lastMaxPlayers: Int = 8
     private var intentionalClose = false
     private var reconnectAttempts = 0
     private var forceRefreshToken = false
@@ -104,6 +107,7 @@ class MultiplayerSocketClient {
         modeId: String = "DEATHMATCH",
         teamBased: Boolean = false,
         preferredTeam: Int? = null,
+        maxPlayers: Int = 8,
     ) {
         val clean = endpoint.trim()
         if (clean.isBlank() || roomCode.isBlank() || (!clean.startsWith("ws://") && !clean.startsWith("wss://"))) {
@@ -119,11 +123,21 @@ class MultiplayerSocketClient {
         lastModeId = modeId
         lastTeamBased = teamBased
         lastPreferredTeam = preferredTeam
+        lastMaxPlayers = maxPlayers.coerceIn(2, 16)
         _localAssignedTeam.value = preferredTeam
         intentionalClose = false
         reconnectAttempts = 0
         forceRefreshToken = false
         openSocketAsync()
+    }
+
+    private fun isPrivateLanUrl(url: String): Boolean {
+        val host = url.removePrefix("ws://").removePrefix("wss://").substringBefore("/").substringBefore(":")
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            host.startsWith("192.168.") ||
+            host.startsWith("10.") ||
+            host.startsWith("172.")
     }
 
     private fun openSocketAsync() {
@@ -136,6 +150,8 @@ class MultiplayerSocketClient {
             } catch (e: Exception) {
                 Log.w("MultiplayerWS", "Failed to fetch Firebase ID token: ${e.message}")
                 ""
+            }.ifBlank {
+                if (isPrivateLanUrl(lastEndpoint)) "LAN_TOKEN:$lastUserId" else ""
             }
 
             if (idToken.isBlank()) {
@@ -165,6 +181,7 @@ class MultiplayerSocketClient {
                             put("isHuman", true)
                             put("modeId", lastModeId)
                             put("teamBased", lastTeamBased)
+                            put("maxPlayers", lastMaxPlayers)
                             lastPreferredTeam?.let { put("team", it) }
                         }
                         webSocket.send(joinMsg.toString())
@@ -203,7 +220,7 @@ class MultiplayerSocketClient {
                                 "remote_fire", "divine_granted", "evil_boss_started",
                                 "event_cleared", "damage_validated", "item_spawned",
                                 "item_collected", "player_respawned", "pickup_rejected",
-                                "player_joined" -> {
+                                "player_joined", "bot_evicted", "nampan_mbg_activated" -> {
                                     onServerEvent?.invoke(json)
                                 }
                             }
@@ -278,6 +295,8 @@ class MultiplayerSocketClient {
             boostActive = p.optBoolean("boostActive", false),
             divineRemainingMs = p.optLong("divineRemainingMs", 0L),
             evilBossRemainingMs = p.optLong("evilBossRemainingMs", 0L),
+            nampanSuperShotRemainingMs = p.optLong("nampanSuperShotRemainingMs", 0L),
+            badakTransformRemainingMs = p.optLong("badakTransformRemainingMs", 0L),
             transformForm = p.optString("transformForm", "NONE"),
             team = p.optInt("team", 0),
         )
@@ -386,6 +405,19 @@ class MultiplayerSocketClient {
             put("targetId", targetId)
             put("damage", damage.toDouble())
             put("weaponType", weaponType)
+        }
+        ws.send(msg.toString())
+    }
+
+    fun sendSelectTeam(team: Int) {
+        val safeTeam = team.coerceIn(0, 4)
+        lastPreferredTeam = safeTeam
+        _localAssignedTeam.value = safeTeam
+        val ws = webSocket ?: return
+        val msg = JSONObject().apply {
+            put("type", "select_team")
+            put("roomCode", lastRoomCode)
+            put("team", safeTeam)
         }
         ws.send(msg.toString())
     }

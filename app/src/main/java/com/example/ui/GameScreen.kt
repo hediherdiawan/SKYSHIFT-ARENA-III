@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -62,9 +65,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import com.example.game.audio.AudioEngine
 import com.example.game.audio.SfxType
 import com.example.game.audio.VoiceDirector
@@ -112,7 +117,10 @@ fun GameScreen(
     onExitArena: () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val focusRequester = remember { FocusRequester() }
+    var isPaused by remember { mutableStateOf(false) }
+    var deathDefianceBanner by remember { mutableStateOf<String?>(null) }
 
     val spriteAtlas = remember(context) { AircraftSpriteAtlas(context) }
     val terrainBundle = remember(config.arena, settings.graphicsQuality) {
@@ -131,6 +139,13 @@ fun GameScreen(
         voiceDirector.setAircraftProfile(config.playerAircraft)
     }
 
+    LaunchedEffect(deathDefianceBanner) {
+        if (deathDefianceBanner != null) {
+            delay(3600L)
+            deathDefianceBanner = null
+        }
+    }
+
     val engine = remember(config, terrainBundle) {
         GameEngine(
             config = config,
@@ -145,6 +160,12 @@ fun GameScreen(
                 override fun onDivineActivated() = voiceDirector.announceDivineActivated()
                 override fun onEvilBossSpawned() = voiceDirector.announceEvilBossSpawned()
                 override fun onBattleCry(aircraftId: AircraftId) = voiceDirector.announceAircraftBattleCry(aircraftId)
+                override fun onPlayerDied(deathCount: Int) {
+                    val phrase = voiceDirector.announcePlayerDeathDefiance(deathCount)
+                    if (phrase != null) {
+                        deathDefianceBanner = phrase
+                    }
+                }
                 override fun onPickupItem(itemId: Long, itemType: ItemType) {
                     wsClient.sendItemPickupRequest(itemId, itemType.name, isHuman = true)
                 }
@@ -204,6 +225,7 @@ fun GameScreen(
                 modeId = config.mode.name,
                 teamBased = config.mode.isTeamBased,
                 preferredTeam = config.preferredTeam,
+                maxPlayers = config.maxPlayers,
             )
         }
         onDispose {
@@ -230,9 +252,22 @@ fun GameScreen(
     var frameTick by remember { mutableLongStateOf(0L) }
     var uiSnapshot by remember { mutableStateOf(ArenaUiSnapshot()) }
     var matchRecorded by remember { mutableStateOf(false) }
+    val pausedState by rememberUpdatedState(isPaused)
+
+    // Keep screen always awake during active game, allow sleep when paused or match ended
+    DisposableEffect(view, isPaused, uiSnapshot.matchEnded) {
+        view.keepScreenOn = !isPaused && !uiSnapshot.matchEnded
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
 
     BackHandler {
-        engine.finishMatch()
+        if (!uiSnapshot.matchEnded) {
+            isPaused = !isPaused
+        } else {
+            engine.finishMatch()
+        }
     }
 
     // 60Hz Frame Simulation Loop
@@ -244,6 +279,17 @@ fun GameScreen(
             withFrameNanos { frameNanos ->
                 val dtMs = ((frameNanos - prevNanos) / 1_000_000L).coerceIn(1L, 40L)
                 prevNanos = frameNanos
+
+                while (true) {
+                    val ev = pendingServerEvents.poll() ?: break
+                    engine.applyRemoteServerEvent(ev, currentUserId)
+                }
+
+                if (pausedState) {
+                    fireHeld = false
+                    uiSnapshot = engine.snapshotUi(wsState)
+                    return@withFrameNanos
+                }
 
                 val keyMoveX = (if (Key.D in pressedKeys || Key.DirectionRight in pressedKeys) 1f else 0f) -
                     (if (Key.A in pressedKeys || Key.DirectionLeft in pressedKeys) 1f else 0f)
@@ -273,11 +319,6 @@ fun GameScreen(
                 specialTap = false
                 transformTap = false
                 rollTap = false
-
-                while (true) {
-                    val ev = pendingServerEvents.poll() ?: break
-                    engine.applyRemoteServerEvent(ev, currentUserId)
-                }
 
                 engine.step(dtMs, manualCmd, remotePilots, remoteBots)
                 frameTick++
@@ -478,6 +519,51 @@ fun GameScreen(
                         }
                     }
 
+                    if (uiSnapshot.nampanRemainingMs > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFFFB300))
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                "NAMPAN MBG SUPER SHOT: ${"%.2f".format(uiSnapshot.nampanRemainingMs / 1000f)}s",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = DeepOrbit,
+                            )
+                        }
+                    }
+
+                    if (uiSnapshot.badakBotName != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFFF5722))
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                "PESAWAT BADAK (${uiSnapshot.badakBotName}) • SERANG SEMUA BOT!",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                            )
+                        }
+                    }
+
+                    if (deathDefianceBanner != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CrimsonBoss)
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                deathDefianceBanner ?: "",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                            )
+                        }
+                    }
+
                     if (uiSnapshot.alertBanner != null) {
                         Text(
                             uiSnapshot.alertBanner ?: "",
@@ -487,7 +573,7 @@ fun GameScreen(
                     }
                 }
 
-                // Right Radar Minimap + Auto-Control Toggle + Exit
+                // Right Radar Minimap + Auto-Control Toggle + Pause + Exit
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
                     Canvas(
                         modifier = Modifier
@@ -497,7 +583,7 @@ fun GameScreen(
                         val tick = frameTick
                         if (tick >= 0L) renderRadarMinimap(engine)
                     }
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(
                             onClick = { showAutoDrawer = !showAutoDrawer },
                             modifier = Modifier
@@ -506,6 +592,19 @@ fun GameScreen(
                                 .testTag("auto_controls_toggle_button"),
                         ) {
                             Icon(Icons.Default.Tune, contentDescription = "Auto Controls", tint = ElectricCyan)
+                        }
+                        IconButton(
+                            onClick = { isPaused = !isPaused },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(Color(0xAA0C1528), CircleShape)
+                                .testTag("pause_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (isPaused) "Resume" else "Pause",
+                                tint = SolarGold,
+                            )
                         }
                         IconButton(
                             onClick = { engine.finishMatch() },
@@ -628,11 +727,91 @@ fun GameScreen(
             Box(
                 modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color(0xCC0A1124)).padding(20.dp),
             ) {
-                Text(
-                    "AIRCRAFT DESTROYED • RESPAWNING ${(uiSnapshot.respawnRemainingMs / 1000f).coerceAtLeast(0f).let { "%.1f".format(it) }}s",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = CrimsonBoss,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "AIRCRAFT DESTROYED • RESPAWNING ${(uiSnapshot.respawnRemainingMs / 1000f).coerceAtLeast(0f).let { "%.1f".format(it) }}s",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = CrimsonBoss,
+                    )
+                    if (deathDefianceBanner != null) {
+                        Text(
+                            deathDefianceBanner ?: "",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = SolarGold,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Pause Overlay Modal (allows screen sleep & mid-match team selection)
+        if (isPaused && !uiSnapshot.matchEnded) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color(0xBB040812)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Card(
+                    modifier = Modifier.padding(24.dp).border(2.dp, SolarGold, RoundedCornerShape(18.dp)),
+                    colors = CardDefaults.cardColors(containerColor = PanelElevated),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("GAME PAUSED", style = MaterialTheme.typography.headlineLarge, color = SolarGold)
+                        Text(
+                            "Layar tidak dikunci menyala saat Pause • Pilih Team kapan saja:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                0 to "FFA",
+                                1 to "TEAM 1 (BLUE)",
+                                2 to "TEAM 2 (RED)",
+                            ).forEach { (teamVal, label) ->
+                                FilterChip(
+                                    selected = uiSnapshot.playerTeam == teamVal,
+                                    onClick = {
+                                        engine.setLocalPlayerTeam(teamVal)
+                                        if (config.isMultiplayer) {
+                                            wsClient.sendSelectTeam(teamVal)
+                                        }
+                                        uiSnapshot = engine.snapshotUi(wsState)
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = PanelSurface,
+                                        labelColor = TextPrimary,
+                                        selectedContainerColor = ElectricCyan,
+                                        selectedLabelColor = DeepOrbit,
+                                    ),
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("pause_team_$teamVal"),
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(
+                                onClick = { isPaused = false },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldShield, contentColor = DeepOrbit),
+                                modifier = Modifier.heightIn(min = 50.dp).testTag("resume_button"),
+                            ) {
+                                Text("RESUME", style = MaterialTheme.typography.labelLarge, color = DeepOrbit)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    isPaused = false
+                                    engine.finishMatch()
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonBoss),
+                                modifier = Modifier.heightIn(min = 50.dp).testTag("pause_exit_button"),
+                            ) {
+                                Text("EXIT MATCH", style = MaterialTheme.typography.labelLarge, color = CrimsonBoss)
+                            }
+                        }
+                    }
+                }
             }
         }
 
